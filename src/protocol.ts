@@ -1,0 +1,81 @@
+// What the panel and the worker say to each other; both files import it.
+export {}
+
+/** One row of a tree: an inbox issue, or an issue in a status tab. */
+export type TreeNode = {
+  key: string
+  issueId: string | null
+  title: string
+  status: string
+  unread: boolean
+  /** Shown only for context: an ancestor with no notification of its own. */
+  dim: boolean
+  at: number
+  /** Newest notification, "actor：summary"; empty in status tabs. */
+  note: string
+  unreadCount: number
+  latest: number
+  children: TreeNode[]
+}
+export type Section = { title: string; unreadCount: number; latest: number; nodes: TreeNode[] }
+export type Listing = { sections: Section[]; total: number; error: string | null }
+
+export type Option = { value: string; label: string }
+export type GroupBy = 'parent' | 'project' | 'label'
+/** Field → chosen values; empty or missing means no filter on that field. */
+export type Filters = Record<string, string[]>
+export type IssueQuery = { status: string; text: string; filters: Filters; groupBy: GroupBy }
+
+export type ConnState = 'off' | 'connecting' | 'ok' | 'auth' | 'error'
+export type State = {
+  conn: ConnState
+  message: string
+  user: string
+  workspace: string
+  serverUrl: string
+  workspaceSetting: string
+  /** The realtime channel is up; polling is the fallback. */
+  live: boolean
+  unread: number
+  counts: Record<string, number>
+  /** Filter options by field. */
+  options: Record<string, Option[]>
+  canOpenApp: boolean
+}
+
+export type Comment = { author: string; at: number; content: string }
+export type Detail = {
+  id: string
+  identifier: string
+  title: string
+  status: string
+  assignee: string
+  assigneeName: string
+  updatedAt: number
+  description: string
+  comments: Comment[]
+  webUrl: string
+}
+export type Outcome = { id: string; error: string | null }
+
+declare module 'orca' {
+  interface PluginRequests {
+    'state.get': { output: State }
+    connect: { input: { serverUrl: string; workspace: string; token?: string }; output: State }
+    disconnect: { output: State }
+    refresh: { output: State }
+    'inbox.get': { output: Listing }
+    'issues.query': { input: IssueQuery; output: Listing }
+    'issue.get': { input: { id: string }; output: Detail }
+    /** One item or many: each id gets its own outcome. `assignee` is "type:id" or "" to clear. */
+    'issues.update': { input: { ids: string[]; status?: string; assignee?: string }; output: Outcome[] }
+    'issues.comment': { input: { ids: string[]; text: string }; output: Outcome[] }
+    'issue.openApp': { input: { id: string }; output: { ok: true } }
+  }
+  interface PluginPanelEvents {
+    state: State
+    inbox: Listing
+    /** Issues changed on the server: re-read what is on screen. */
+    stale: { at: number }
+  }
+}

@@ -1,0 +1,95 @@
+{
+  "manifestVersion": 2,
+  "id": "multica-inbox",
+  "name": "Multica",
+  "version": "0.1.0",
+  "description": "Your Multica inbox as a tree, plus status tabs, search, filters, issue detail, comments and batch changes.",
+  "author": {
+    "name": "KelsonQu"
+  },
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "multica",
+        "title": "Multica",
+        "icon": "bell",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "multica-inbox.refresh",
+        "title": "Multica: 刷新"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "inbox",
+        "text": "Multica",
+        "icon": "bell",
+        "tooltip": "刷新 Multica",
+        "command": "multica-inbox.refresh"
+      }
+    ],
+    "settings": [
+      {
+        "key": "serverUrl",
+        "title": "Server URL",
+        "description": "自建服务器填自己的地址",
+        "type": "string",
+        "default": "https://api.multica.ai"
+      },
+      {
+        "key": "workspace",
+        "title": "工作区",
+        "description": "slug 或 ID；留空：token 唯一的工作区",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "appUrl",
+        "title": "网页地址",
+        "description": "链接用；留空：从服务器读取",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "pollIntervalSec",
+        "title": "轮询间隔（秒）",
+        "description": "实时通道断开时使用；连上时 600 秒",
+        "type": "integer",
+        "default": 60,
+        "minimum": 20,
+        "maximum": 3600
+      },
+      {
+        "key": "notifyInbox",
+        "title": "收件箱通知",
+        "type": "boolean",
+        "default": true
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "notifications:show"
+    }
+  ]
+}
