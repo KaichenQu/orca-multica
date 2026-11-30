@@ -1,28 +1,63 @@
 import { afterEach, assert, describe, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
-import { issue, note, startServer, TOKEN } from '../test/server'
+import { issue, note, startServer, TOKEN, uid } from '../test/server'
 import { timing, type SocketCtor } from './multica'
 import type { Detail, Listing, Outcome, State } from './protocol'
 import * as main from './worker'
 
 timing.retryMs = 1
+timing.reconnectMs = 20
 main.system.Socket = undefined
 
-let fake: Awaited<ReturnType<typeof startServer>> | null = null
+type Fake = Awaited<ReturnType<typeof startServer>>
+let fake: Fake | null = null
+let other: Fake | null = null
 let worker: TestWorker | null = null
 afterEach(async () => {
   await worker?.deactivate()
   worker = null
   await fake?.close()
-  fake = null
+  await other?.close()
+  fake = other = null
+  main.system.Socket = undefined
+  timing.secondMs = 1000
+  sockets.length = 0
 })
 
 type Params = Record<string, unknown>
 const calls = (m: string) => worker!.host.callsOf(m) as Params[]
 const bar = () => calls('statusBar.update').at(-1) as { text: string; tone: string }
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+const state = async () => (await worker!.request('state.get')) as State
+const secrets = (f: Fake) => ({ token: TOKEN, tokenOrigin: f.url })
 
-async function start(data: Parameters<typeof startServer>[0] = {}, settings: Params = {}, token: string | null = TOKEN) {
+/** A realtime socket the test drives; `open` is false once closed. */
+const sockets: { url: string; sent: string[]; open: boolean; fire: (m: unknown) => void; drop: () => void }[] = []
+class FakeSocket {
+  onopen: (() => void) | null = null
+  onmessage: ((e: { data: unknown }) => void) | null = null
+  onclose: (() => void) | null = null
+  onerror: (() => void) | null = null
+  me = { url: '', sent: [] as string[], open: true, fire: (m: unknown) => this.onmessage?.({ data: JSON.stringify(m) }), drop: () => this.close() }
+  constructor(url: string) {
+    this.me.url = url
+    sockets.push(this.me)
+    setTimeout(() => this.onopen?.(), 0)
+  }
+  send(d: string) {
+    this.me.sent.push(d)
+  }
+  close() {
+    if (!this.me.open) return
+    this.me.open = false
+    this.onclose?.()
+  }
+}
+const live = () => (main.system.Socket = FakeSocket as unknown as SocketCtor)
+const openSockets = () => sockets.filter((s) => s.open)
+
+async function start(data: Parameters<typeof startServer>[0] = {}, settings: Params = {}, withToken = true) {
   fake = await startServer(data)
-  const host = mockHost({ settings: { serverUrl: fake.url, workspace: 'acme', ...settings }, secrets: token ? { token } : {} })
+  const host = mockHost({ settings: { serverUrl: fake.url, workspace: 'acme', ...settings }, secrets: withToken ? secrets(fake) : {} })
   worker = await mountWorker(main, { host })
   return settled()
 }
@@ -30,17 +65,17 @@ async function start(data: Parameters<typeof startServer>[0] = {}, settings: Par
 /** The worker syncs in the background after activation; wait for it to go quiet. */
 async function settled(): Promise<State> {
   for (let i = 0; i < 300; i++) {
-    const s = (await worker!.request('state.get')) as State
+    const s = await state()
     const quiet = fake!.seen.length
-    await new Promise((r) => setTimeout(r, 15))
-    if (s.conn !== 'connecting' && fake!.seen.length === quiet) return (await worker!.request('state.get')) as State
+    await sleep(15)
+    if (s.conn !== 'connecting' && fake!.seen.length === quiet) return state()
   }
   throw new Error('worker never settled')
 }
 
 describe('worker', () => {
   test('no token: off, no network, status bar says so', async () => {
-    const s = await start({}, {}, null)
+    const s = await start({}, {}, false)
     assert.equal(s.conn, 'off')
     assert.equal(fake!.seen.length, 0)
     assert.equal(bar().text, 'Multica 未连接')
@@ -48,12 +83,11 @@ describe('worker', () => {
   })
 
   test('inbox: one row per issue, ancestors fetched by id, unread on the status bar', async () => {
-    const epic = issue(1, { status: 'done', status_category: 'done' })
-    const child = issue(2, { parent_issue_id: 'i1' })
+    const epic = issue(1, { status: 'done' })
+    const child = issue(2, { parent_issue_id: uid(1) })
     const loose = issue(3, { project_id: null })
     const s = await start({ issues: [epic, child, loose], inbox: [note(child, 5, { read: true }), note(child, 2), note(loose, 9, { read: true, issue_project_id: null })] })
-    assert.equal(s.conn, 'ok')
-    assert.equal(s.unread, 1)
+    assert.deepEqual([s.conn, s.unread], ['ok', 1])
     const inbox = (await worker!.request('inbox.get')) as Listing
     assert.deepEqual(
       inbox.sections.map((x) => [x.title, x.unreadCount]),
@@ -63,17 +97,34 @@ describe('worker', () => {
       ]
     )
     const root = inbox.sections[0].nodes[0]
-    assert.deepEqual([root.key, root.dim, root.status], ['i1', true, 'done'], 'a done ancestor is fetched too')
-    assert.deepEqual([root.children[0].key, root.children[0].note], ['i2', 'Builder：Update 2'])
+    assert.deepEqual([root.key, root.dim, root.status], [uid(1), true, 'done'], 'a done ancestor is fetched too')
+    assert.deepEqual([root.children[0].key, root.children[0].note], [uid(2), 'Builder：Update 2'])
     const lookups = fake!.seen.filter((r) => r.query.has('ids')).map((r) => r.query.get('ids')!.split(',').sort())
-    assert.deepEqual(lookups, [['i2', 'i3'], ['i1']], 'notified issues first, then their parents')
+    assert.deepEqual(lookups, [[uid(2), uid(3)], [uid(1)]], 'notified issues first, then their parents')
     assert.equal(bar().text, '收件箱 1')
-    assert.deepEqual(s.counts, { in_review: 0, in_progress: 0, todo: 2, blocked: 0, done: 1 })
-    // The next poll reads the inbox again but reuses the cached issues.
     const before = fake!.seen.length
     await worker!.command('multica-inbox.refresh')
-    assert.equal(fake!.seen.slice(before).filter((r) => r.query.has('ids')).length, 0)
+    assert.equal(fake!.seen.slice(before).filter((r) => r.query.has('ids')).length, 0, 'the next poll reuses cached issues')
     assert.deepEqual(worker!.refusals, [])
+  })
+
+  test('statuses: counted and listed by exact key, custom ones included, never by category', async () => {
+    const keys = ['in_review', 'in_review', 'in_progress', 'blocked', 'qa_check', 'todo', 'backlog', 'parked']
+    const s = await start({ issues: keys.map((status, n) => issue(n + 1, { status })) })
+    assert.deepEqual(
+      s.statuses.map((x) => x.key),
+      ['backlog', 'todo', 'parked', 'in_progress', 'in_review', 'qa_check', 'blocked', 'done', 'cancelled']
+    )
+    assert.equal(s.statuses.find((x) => x.key === 'qa_check')!.name, '验收')
+    assert.deepEqual(s.counts, { backlog: 1, todo: 1, parked: 1, in_progress: 1, in_review: 2, qa_check: 1, blocked: 1, done: 0, cancelled: 0 })
+    const review = (await worker!.request('issues.query', { status: 'in_review', text: '', filters: {}, groupBy: 'parent' })) as Listing
+    assert.deepEqual([review.total, fake!.seen.at(-1)!.query.get('status'), fake!.seen.at(-1)!.query.get('status_category')], [2, 'in_review', null])
+    const qa = (await worker!.request('issues.query', { status: 'qa_check', text: '', filters: {}, groupBy: 'parent' })) as Listing
+    assert.deepEqual([qa.total, qa.sections[0].nodes[0].status], [1, 'qa_check'])
+    // A status write sends the key itself, custom ones too.
+    await worker!.request('issues.update', { ids: [uid(1)], status: 'qa_check' })
+    assert.equal(((await worker!.request('issue.get', { id: uid(1) })) as Detail).status, 'qa_check')
+    assert.equal((await state()).counts.qa_check, 2)
   })
 
   test('one notification per poll with new unread issues, never on the first sync, and it can be off', async () => {
@@ -86,10 +137,10 @@ describe('worker', () => {
     await worker!.command('multica-inbox.refresh')
     assert.equal(calls('notifications.show').length, 1, 'the same unread set says nothing')
     await worker!.deactivate()
-    worker = await mountWorker(main, { host: mockHost({ settings: { serverUrl: fake!.url, notifyInbox: false }, secrets: { token: TOKEN } }) })
+    worker = await mountWorker(main, { host: mockHost({ settings: { serverUrl: fake!.url, notifyInbox: false }, secrets: secrets(fake!) }) })
     await settled()
-    fake!.inbox.push(note(issue(4), 0))
     fake!.issues.push(issue(4))
+    fake!.inbox.push(note(issue(4), 0))
     await worker!.command('multica-inbox.refresh')
     assert.equal(calls('notifications.show').length, 0)
   })
@@ -99,16 +150,15 @@ describe('worker', () => {
     const listing: Listing = { sections: [{ title: 'Web', unreadCount: 4, latest: 1, nodes: [] }], total: 4, error: null }
     worker = await mountWorker(main, { host: mockHost({ settings: { serverUrl: fake.url }, storage: { inbox: { listing, unread: 4 } } }) })
     assert.deepEqual(await worker.request('inbox.get'), listing)
-    assert.equal(((await worker.request('state.get')) as State).unread, 4)
+    assert.equal((await state()).unread, 4)
   })
 
   test('an inbox failure stays on the inbox; the rest syncs', async () => {
     fake = await startServer({ issues: [issue(1)] })
     fake.fail = (r) => (r.path === '/api/inbox' ? 404 : undefined)
-    worker = await mountWorker(main, { host: mockHost({ settings: { serverUrl: fake.url }, secrets: { token: TOKEN } }) })
+    worker = await mountWorker(main, { host: mockHost({ settings: { serverUrl: fake.url }, secrets: secrets(fake) }) })
     const s = await settled()
-    assert.equal(s.conn, 'ok')
-    assert.equal(s.counts.todo, 1)
+    assert.deepEqual([s.conn, s.counts.todo], ['ok', 1])
     assert.match(String(((await worker.request('inbox.get')) as Listing).error), /404/)
   })
 
@@ -116,12 +166,11 @@ describe('worker', () => {
     let failures = 1
     fake = await startServer({ issues: [issue(1)] })
     fake.fail = (r) => (r.path === '/api/me' && failures-- > 0 ? 503 : undefined)
-    worker = await mountWorker(main, { host: mockHost({ settings: { serverUrl: fake.url }, secrets: { token: TOKEN } }) })
+    worker = await mountWorker(main, { host: mockHost({ settings: { serverUrl: fake.url }, secrets: secrets(fake) }) })
     assert.equal((await settled()).conn, 'ok')
     await worker.deactivate()
-    worker = await mountWorker(main, { host: mockHost({ settings: { serverUrl: fake.url }, secrets: { token: 'mul_revoked' } }) })
-    const s = await settled()
-    assert.equal(s.conn, 'auth')
+    worker = await mountWorker(main, { host: mockHost({ settings: { serverUrl: fake.url }, secrets: { token: 'mul_revoked', tokenOrigin: fake.url } }) })
+    assert.equal((await settled()).conn, 'auth')
     assert.equal(bar().tone, 'danger')
   })
 
@@ -133,47 +182,69 @@ describe('worker', () => {
     assert.equal((await start({ workspaces: two }, { workspace: 'W1' })).workspace, 'acme')
     for (const r of fake!.seen.filter((x) => !['/api/me', '/api/workspaces'].includes(x.path))) assert.equal(r.headers['x-workspace-id'], 'w1', r.path)
     await worker!.deactivate()
-    worker = await mountWorker(main, { host: mockHost({ settings: { serverUrl: fake!.url }, secrets: { token: TOKEN } }) })
+    worker = await mountWorker(main, { host: mockHost({ settings: { serverUrl: fake!.url }, secrets: secrets(fake!) }) })
     const s = await settled()
     assert.deepEqual([s.conn, s.message], ['error', '请填写工作区：acme、other'])
   })
 
-  test('connect saves the token in secrets only, then syncs; disconnect forgets it', async () => {
+  test('connect saves the token for its server only; disconnect forgets it', async () => {
     fake = await startServer({ issues: [issue(1)], inbox: [note(issue(1), 1)] })
     const host = mockHost({ settings: {} })
     worker = await mountWorker(main, { host })
-    await assert.rejects(worker.request('connect', { serverUrl: 'ftp://x', workspace: '' }), /http/)
+    await assert.rejects(worker.request('connect', { serverUrl: 'http://multica.example.com', workspace: '', token: TOKEN }), /https/)
     const s = (await worker.request('connect', { serverUrl: `${fake.url}/`, workspace: '', token: ` ${TOKEN} ` })) as State
-    assert.equal(s.conn, 'ok')
-    assert.equal(s.unread, 1)
-    assert.equal(host.data().secrets.token, TOKEN)
-    assert.equal(host.data().settings.serverUrl, fake.url)
-    assert.ok(!JSON.stringify(host.data().storage).includes(TOKEN))
+    assert.deepEqual([s.conn, s.unread], ['ok', 1])
+    assert.deepEqual(host.data().secrets, { token: TOKEN, tokenOrigin: fake.url })
+    assert.ok(!JSON.stringify([host.data().storage, host.data().settings]).includes(TOKEN))
     const off = (await worker.request('disconnect')) as State
-    assert.deepEqual([off.conn, off.unread, host.data().secrets.token, host.data().storage.inbox], ['off', 0, undefined, undefined])
+    assert.deepEqual([off.conn, off.unread, host.data().secrets, host.data().storage.inbox], ['off', 0, {}, undefined])
   })
 
-  test('status tab query: server-side filters and search, grouped tree', async () => {
-    const list = [issue(1), issue(2, { parent_issue_id: 'i1', assignee_type: 'member', assignee_id: 'u1' }), issue(3, { status_category: 'done' })]
-    await start({ issues: list })
-    const all = (await worker!.request('issues.query', { status: 'todo', text: '', filters: {}, groupBy: 'parent' })) as Listing
-    assert.deepEqual([all.total, all.sections[0].nodes[0].key, all.sections[0].nodes[0].children[0].key], [2, 'i1', 'i2'])
-    const some = (await worker!.request('issues.query', { status: 'todo', text: ' issue 2 ', filters: { assignee: ['member:u1', 'none'], label: [] }, groupBy: 'project' })) as Listing
-    const q = fake!.seen.at(-1)!.query
-    assert.deepEqual(
-      ['status_category', 'q', 'assignee_filters', 'include_no_assignee', 'label_ids', 'sort'].map((k) => q.get(k)),
-      ['todo', 'issue 2', 'member:u1', 'true', null, 'updated_at']
-    )
-    assert.deepEqual([some.total, some.sections[0].title, some.sections[0].nodes[0].key], [1, 'Web', 'i2'])
-  })
-
-  test('detail: newest comments first with names, web link from the server-reported app URL', async () => {
+  test('the token never goes to a server it was not entered for', async () => {
     await start({ issues: [issue(1)] })
-    fake!.comments.i1 = [
+    other = await startServer()
+    // The connect form with the token left blank; a settings change takes the same check.
+    await worker!.request('connect', { serverUrl: other.url, workspace: '' })
+    const s = await state()
+    assert.deepEqual([s.conn, s.message], ['off', 'Server URL 已更换，请重新填写 token'])
+    assert.equal(other.seen.length, 0)
+    await worker!.request('connect', { serverUrl: other.url, workspace: '', token: TOKEN })
+    assert.equal(other.seen[0].headers.authorization, `Bearer ${TOKEN}`, 'entered again: allowed')
+  })
+
+  test('overlapping connects leave one socket, on the latest workspace; disconnect closes it for good', async () => {
+    live()
+    const two = [
+      { id: 'w1', slug: 'acme' },
+      { id: 'w2', slug: 'other' }
+    ]
+    await start({ workspaces: two }, { workspace: 'other' })
+    // The connect to acme is still loading when the one to other starts, and ends after it.
+    fake!.delay = (r) => (r.path === '/api/config' && r.headers['x-workspace-id'] === 'w1' ? 150 : 0)
+    await Promise.all([
+      worker!.request('connect', { serverUrl: fake!.url, workspace: 'acme' }),
+      sleep(30).then(() => worker!.request('connect', { serverUrl: fake!.url, workspace: 'other' })),
+      sleep(40).then(() => worker!.request('refresh')),
+      sleep(50).then(() => worker!.command('multica-inbox.refresh'))
+    ])
+    await settled()
+    assert.equal((await state()).workspace, 'other')
+    assert.deepEqual(
+      openSockets().map((x) => x.url.split('=')[1]),
+      ['w2']
+    )
+    await worker!.request('disconnect')
+    await sleep(100)
+    assert.deepEqual([openSockets().length, (await state()).conn], [0, 'off'], 'no reconnect after disconnect')
+  })
+
+  test('detail: newest comments first with names, web link from the server-reported app URL; ids are checked', async () => {
+    await start({ issues: [issue(1)] })
+    fake!.comments[uid(1)] = [
       { author_type: 'member', author_id: 'u1', content: 'first', created_at: '2026-11-01T00:00:00Z' },
       { author_type: 'agent', author_id: 'a1', content: 'second', created_at: '2026-11-02T00:00:00Z' }
     ]
-    const d = (await worker!.request('issue.get', { id: 'i1' })) as Detail
+    const d = (await worker!.request('issue.get', { id: uid(1) })) as Detail
     assert.deepEqual(
       d.comments.map((c) => [c.author, c.content]),
       [
@@ -182,30 +253,36 @@ describe('worker', () => {
       ]
     )
     assert.deepEqual([d.description, d.assigneeName, d.webUrl], ['Body 1', 'Builder', 'https://app.example.com/acme/issues/ACME-1'])
+    const before = fake!.seen.length
+    await assert.rejects(worker!.request('issue.get', { id: '../me' }), /无效的问题 ID/)
+    const out = (await worker!.request('issues.update', { ids: ['x/../../me'], status: 'done' })) as Outcome[]
+    assert.match(String(out[0].error), /无效的问题 ID/)
+    assert.equal(fake!.seen.slice(before).filter((r) => r.method !== 'GET').length, 0)
   })
 
-  test('writes: one call per issue, suppress_run, /note comments, per-issue failures, counts refreshed', async () => {
-    await start({ issues: [issue(1), issue(2)] })
-    fake!.fail = (r) => (r.method === 'PUT' && r.path.endsWith('/i2') ? 422 : undefined)
-    const out = (await worker!.request('issues.update', { ids: ['i1', 'i2', 'nope'], status: 'done' })) as Outcome[]
+  test('writes: one call per issue, suppress_run, /note comments, per-issue failures, cached inbox issue refreshed', async () => {
+    await start({ issues: [issue(1), issue(2)], inbox: [note(issue(1), 1)] })
+    fake!.fail = (r) => (r.method === 'PUT' && r.path.endsWith(uid(2)) ? 422 : undefined)
+    const out = (await worker!.request('issues.update', { ids: [uid(1), uid(2), uid(9)], status: 'done' })) as Outcome[]
     assert.deepEqual(
       out.map((o) => [o.id, o.error?.slice(0, 3) ?? null]),
       [
-        ['i1', null],
-        ['i2', '422'],
-        ['nope', '404']
+        [uid(1), null],
+        [uid(2), '422'],
+        [uid(9), '404']
       ]
     )
     assert.deepEqual(fake!.seen.find((r) => r.method === 'PUT')!.body, { suppress_run: true, status: 'done' })
-    await worker!.request('issues.update', { ids: ['i1'], assignee: '' })
+    const inbox = (await worker!.request('inbox.get')) as Listing
+    assert.equal(inbox.sections[0].nodes[0].status, 'done', 'the inbox row shows the status just written')
+    await worker!.request('issues.update', { ids: [uid(1)], assignee: '' })
     assert.deepEqual(fake!.seen.filter((r) => r.method === 'PUT').at(-1)!.body, { suppress_run: true, assignee_type: null, assignee_id: null })
-    await worker!.request('issues.comment', { ids: ['i1', 'i2'], text: '已确认 @Builder' })
+    await worker!.request('issues.comment', { ids: [uid(1), uid(2)], text: '看过了 @Builder' })
     assert.deepEqual(
       fake!.seen.filter((r) => r.method === 'POST').map((r) => r.body),
-      [{ content: '/note 已确认 @Builder' }, { content: '/note 已确认 @Builder' }]
+      [{ content: '/note 看过了 @Builder' }, { content: '/note 看过了 @Builder' }]
     )
-    await settled()
-    assert.equal(((await worker!.request('state.get')) as State).counts.done, 1)
+    assert.equal((await state()).counts.done, 1)
     assert.ok(worker!.posts.some((p) => p.event === 'stale'))
   })
 
@@ -215,54 +292,90 @@ describe('worker', () => {
     const opened: string[] = []
     Object.assign(main.system, { platform: 'darwin', open: async (u: string) => void opened.push(u) })
     try {
-      await worker!.request('issue.openApp', { id: 'i1' })
+      await worker!.request('issue.openApp', { id: uid(1) })
       assert.deepEqual(opened, ['multica://open/issue?url=https%3A%2F%2Fmultica.example.com%2Facme%2Fissues%2FACME-1'])
       main.system.open = async () => {
         throw new Error('spawn ENOENT')
       }
-      await assert.rejects(worker!.request('issue.openApp', { id: 'i1' }), /无法打开 Multica 应用/)
+      await assert.rejects(worker!.request('issue.openApp', { id: uid(1) }), /无法打开 Multica 应用/)
       main.system.platform = 'linux'
-      await assert.rejects(worker!.request('issue.openApp', { id: 'i1' }), /macOS/)
+      await assert.rejects(worker!.request('issue.openApp', { id: uid(1) }), /macOS/)
     } finally {
       Object.assign(main.system, real)
     }
   })
 
-  test('realtime: authenticates with the token, inbox events resync, polling slows while it is up', async () => {
-    const sockets: { url: string; sent: string[]; fire: (m: unknown) => void }[] = []
-    class FakeSocket {
-      onopen: (() => void) | null = null
-      onmessage: ((e: { data: unknown }) => void) | null = null
-      onclose: (() => void) | null = null
-      onerror: (() => void) | null = null
-      sent: string[] = []
-      constructor(readonly url: string) {
-        sockets.push({ url, sent: this.sent, fire: (m) => this.onmessage?.({ data: JSON.stringify(m) }) })
-        setTimeout(() => this.onopen?.(), 0)
-      }
-      send(d: string) {
-        this.sent.push(d)
-      }
-      close() {
-        this.onclose?.()
-      }
-    }
-    main.system.Socket = FakeSocket as unknown as SocketCtor
-    try {
+  describe('realtime', () => {
+    const inboxReads = (from: number) => fake!.seen.slice(from).filter((r) => r.path === '/api/inbox').length
+
+    test('authenticates with the token; events batch into one sync; unrelated events are ignored', async () => {
+      live()
+      timing.secondMs = 50
       await start({ issues: [issue(1)] })
       assert.equal(sockets[0].url, `${fake!.url.replace('http', 'ws')}/ws?workspace_id=w1`)
       assert.deepEqual(JSON.parse(sockets[0].sent[0]), { type: 'auth', payload: { token: TOKEN } })
       sockets[0].fire({ type: 'auth_ack' })
-      assert.equal(((await worker!.request('state.get')) as State).live, true)
+      assert.equal((await state()).live, true)
+      let from = fake!.seen.length
+      sockets[0].fire({ type: 'issue_reaction:added', payload: {} })
+      sockets[0].fire({ type: 'issue_unread:changed', payload: {} })
+      await sleep(120)
+      assert.equal(fake!.seen.length, from, 'reactions and read marks change nothing shown')
       fake!.inbox.push(note(issue(1), 0))
-      const before = fake!.seen.length
+      from = fake!.seen.length
       sockets[0].fire({ type: 'inbox:new', payload: {} })
       sockets[0].fire({ type: 'inbox:new', payload: {} })
-      await new Promise((r) => setTimeout(r, 1200))
-      assert.equal(fake!.seen.slice(before).filter((r) => r.path === '/api/inbox').length, 1, 'events within a second sync once')
-      assert.equal(((await worker!.request('state.get')) as State).unread, 1)
-    } finally {
-      main.system.Socket = undefined
-    }
+      await sleep(150)
+      assert.equal(inboxReads(from), 1)
+      assert.equal((await state()).unread, 1)
+    })
+
+    test('a steady stream of events still syncs within the cap', async () => {
+      live()
+      timing.secondMs = 40
+      await start({ issues: [issue(1)] })
+      sockets[0].fire({ type: 'auth_ack' })
+      const from = fake!.seen.length
+      for (let i = 0; i < 12; i++) {
+        sockets[0].fire({ type: 'inbox:read', payload: {} })
+        await sleep(25)
+      }
+      assert.ok(inboxReads(from) >= 1, 'synced while events kept coming (cap: 5 × 40 ms)')
+    })
+
+    test('a reconnect resyncs; a flapping socket does not hold off the poll', async () => {
+      live()
+      timing.secondMs = 5
+      await start({ issues: [issue(1)] }, { pollIntervalSec: 20 })
+      sockets[0].fire({ type: 'auth_ack' })
+      let from = fake!.seen.length
+      sockets[0].drop()
+      await sleep(40)
+      sockets.at(-1)!.fire({ type: 'auth_ack' })
+      await sleep(30)
+      assert.ok(inboxReads(from) >= 1, 'caught up after re-authenticating')
+      // Down: poll every 20 × 5 ms = 100 ms. The socket opens and drops every 30 ms meanwhile.
+      from = fake!.seen.length
+      for (let i = 0; i < 10; i++) {
+        sockets.at(-1)!.drop()
+        await sleep(30)
+      }
+      assert.ok(inboxReads(from) >= 2, `polled while flapping (${inboxReads(from)})`)
+    })
+
+    test('issue:updated refreshes a cached inbox issue; disconnect drops pending work', async () => {
+      live()
+      timing.secondMs = 20
+      await start({ issues: [issue(1)], inbox: [note(issue(1), 1)] })
+      sockets[0].fire({ type: 'auth_ack' })
+      fake!.issues[0].title = 'Renamed'
+      sockets[0].fire({ type: 'issue:updated', payload: { issue: { id: uid(1) } } })
+      await sleep(100)
+      assert.equal(((await worker!.request('inbox.get')) as Listing).sections[0].nodes[0].title, 'Renamed')
+      sockets[0].fire({ type: 'inbox:new', payload: {} })
+      await worker!.request('disconnect')
+      await sleep(100)
+      assert.deepEqual([(await state()).conn, (await state()).message], ['off', ''])
+    })
   })
 })

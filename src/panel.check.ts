@@ -13,7 +13,7 @@ export default defineCheck({
   connect: { requests: worker(OFF) },
   inbox: { requests: worker() },
   inboxCollapsed: { requests: worker(), persisted: { plugin: { closed: ['epic'] } } },
-  statusTab: { requests: worker(), persisted: { plugin: { tab: 'in_review' } } },
-  byLabel: { requests: worker(), persisted: { plugin: { tab: 'in_review', groupBy: 'label' } } },
+  issues: { requests: worker(), persisted: { plugin: { tab: 'issues' } } },
+  byLabel: { requests: worker(), persisted: { plugin: { tab: 'issues', groupBy: 'label' } } },
   authError: { requests: worker({ ...STATE, conn: 'auth', message: '401 invalid token' }) }
 })

@@ -50,8 +50,6 @@ export function buildTree(items: Item[]): Section[] {
   return out
 }
 
-const CATEGORIES = new Set(['backlog', 'todo', 'in_progress', 'in_review', 'done', 'blocked', 'cancelled'])
-
 /**
  * The inbox as tree items: one per issue (unread if any of its notifications is; the newest
  * gives time and note), plus each missing ancestor, dim, so the tree has its parents.
@@ -75,7 +73,7 @@ export function inboxItems(events: InboxEvent[], issues: Map<string, Issue>, pro
       key,
       issueId: last.issueId,
       title: meta?.title || last.title,
-      status: meta?.status || (CATEGORIES.has(last.status) ? last.status : ''),
+      status: meta?.status || last.status,
       unread,
       dim: false,
       at: last.at,

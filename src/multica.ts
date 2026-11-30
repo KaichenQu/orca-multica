@@ -13,8 +13,21 @@ export class HttpError extends Error {
   }
 }
 
-/** Tests shorten the wait before a retried read. */
-export const timing = { retryMs: 1000 }
+/** Tests shorten these. */
+export const timing = { retryMs: 1000, secondMs: 1000, reconnectMs: 2000 }
+
+/** The token travels only over https, or plain http to this machine. */
+export function safeServer(url: string): boolean {
+  try {
+    const u = new URL(url)
+    return u.protocol === 'https:' || (u.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname))
+  } catch {
+    return false
+  }
+}
+
+/** Multica ids are UUIDs; nothing else goes into a request path. */
+export const isId = (id: unknown): id is string => typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
 
 /** One call. Reads retry once on 429, 5xx or a network failure; writes never retry. */
 export async function api<T = unknown>(s: Session, method: string, path: string, opts: { query?: Query; body?: unknown } = {}): Promise<T> {
@@ -69,7 +82,7 @@ export type Issue = {
   id: string
   identifier: string
   title: string
-  /** The built-in category, so custom statuses still map to a tab and a mark. */
+  /** The status key, built-in or the workspace's own. */
   status: string
   parentId: string | null
   projectId: string | null
@@ -85,7 +98,7 @@ export function parseIssue(r: Record<string, unknown>): Issue {
     id: str(r.id),
     identifier: str(r.identifier),
     title: str(r.title),
-    status: str(r.status_category) || str(r.status),
+    status: str(r.status),
     parentId: strOrNull(r.parent_issue_id),
     projectId: strOrNull(r.project_id),
     assignee: type && who ? `${type}:${who}` : '',
@@ -153,10 +166,10 @@ export type SocketCtor = new (url: string) => Socket
  * The realtime channel: `/ws?workspace_id=`, then `{type:"auth"}` with the token as the first
  * frame (personal access tokens are accepted). Reconnects with backoff until closed.
  */
-export function openLive(s: Session & { workspaceId: string }, onEvent: (type: string) => void, onUp: (up: boolean) => void, Ctor: SocketCtor | undefined): Live {
+export function openLive(s: Session & { workspaceId: string }, onEvent: (type: string, payload: Record<string, unknown>) => void, onUp: (up: boolean) => void, Ctor: SocketCtor | undefined): Live {
   let closed = false
   let ws: Socket | null = null
-  let wait = 2000
+  let wait = timing.reconnectMs
   let timer: ReturnType<typeof setTimeout> | undefined
   const connect = () => {
     if (closed || !Ctor) return
@@ -164,14 +177,15 @@ export function openLive(s: Session & { workspaceId: string }, onEvent: (type: s
     ws = new Ctor(url)
     ws.onopen = () => ws?.send(JSON.stringify({ type: 'auth', payload: { token: s.token } }))
     ws.onmessage = (e) => {
-      let type = ''
+      let msg: { type?: unknown; payload?: unknown } = {}
       try {
-        type = str((JSON.parse(String(e.data)) as { type?: unknown }).type)
+        msg = JSON.parse(String(e.data)) as typeof msg
       } catch {}
+      const type = str(msg.type)
       if (type === 'auth_ack') {
-        wait = 2000
+        wait = timing.reconnectMs
         onUp(true)
-      } else if (type) onEvent(type)
+      } else if (type) onEvent(type, (msg.payload ?? {}) as Record<string, unknown>)
     }
     ws.onerror = () => ws?.close()
     ws.onclose = () => {

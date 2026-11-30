@@ -1,5 +1,18 @@
 // What the panel and the worker say to each other; both files import it.
-export {}
+
+/** A workspace status: built-in or custom, with its lifecycle category. */
+export type StatusInfo = { key: string; name: string; category: string; archived: boolean }
+
+/** The built-in statuses, for a server that predates the workspace catalog. */
+export const BUILT_IN: StatusInfo[] = [
+  ['backlog', 'unstarted'],
+  ['todo', 'unstarted'],
+  ['in_progress', 'started'],
+  ['in_review', 'started'],
+  ['blocked', 'started'],
+  ['done', 'done'],
+  ['cancelled', 'closed']
+].map(([key, category]) => ({ key, name: key, category, archived: false }))
 
 /** One row of a tree: an inbox issue, or an issue in a status tab. */
 export type TreeNode = {
@@ -37,6 +50,8 @@ export type State = {
   /** The realtime channel is up; polling is the fallback. */
   live: boolean
   unread: number
+  /** Every status of the workspace, in its order; counts by status key. */
+  statuses: StatusInfo[]
   counts: Record<string, number>
   /** Filter options by field. */
   options: Record<string, Option[]>

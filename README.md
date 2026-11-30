@@ -1,7 +1,7 @@
 # Multica for Orca
 
 An [Orca](https://github.com/stablyai/orca) plugin for [Multica](https://multica.ai): your inbox as
-a tree (project → parent issue → sub-issues), status tabs with search and filters, issue detail
+a tree (project → parent issue → sub-issues), issues by status (the workspace's own statuses, custom ones included) with search and filters, issue detail
 with comments, status and assignee changes, and batch changes. The UI text is Chinese.
 
 ## Install
@@ -24,10 +24,12 @@ orca plugin open local.multica-inbox --panel multica
 ## Connect
 
 1. In Multica create a personal access token (`mul_…`).
-2. Open the **Multica** panel, paste the token, press **保存并连接**. With one workspace on
+2. Open the **Multica** panel, paste the token, press **连接**. With one workspace on
    multica.ai nothing else is needed.
 
-The token is kept only in Orca's encrypted plugin secrets.
+The token is kept only in Orca's encrypted plugin secrets, together with the server it was entered for: after
+the Server URL changes it is not sent until it is entered again. The server must use https (loopback
+addresses excepted).
 
 ## Settings
 
@@ -45,7 +47,7 @@ The token is kept only in Orca's encrypted plugin secrets.
 - The status bar shows the unread inbox count; pressing it refreshes.
 - Comments are posted as `/note` and status or assignee changes send `suppress_run`, so the
   plugin never starts an agent run. Writes are never retried.
-- **在 Multica 中打开** (macOS) opens the issue in the Multica desktop app through
+- **应用打开** (macOS) opens the issue in the Multica desktop app through
   `multica://open/issue?url=…`.
 
 ## Development

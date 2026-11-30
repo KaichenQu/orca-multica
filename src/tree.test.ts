@@ -42,7 +42,7 @@ describe('inbox tree', () => {
     assert.equal(b.at, at(3))
     assert.equal(b.note, 'Bot：said 3')
     assert.equal(b.title, 'title b', 'the issue title wins over the notification title')
-    assert.equal(b.status, 'todo', 'the issue status category wins')
+    assert.equal(b.status, 'todo', 'the issue status wins over the one the notification carried')
   })
 
   test('a parent without notifications is pulled in dim and rolls up its children', () => {
@@ -151,11 +151,11 @@ describe('API parsing', () => {
     assert.throws(() => parseInbox({ error: 'nope' }), /items/)
   })
 
-  test('issues: the status category wins over a custom status; assignee as type:id', () => {
+  test('issues: the status key as is, custom ones included; assignee as type:id', () => {
     const i = parseIssue({ id: 'i', identifier: 'MUL-2', title: 't', status: 'qa_2', status_category: 'in_review', parent_issue_id: 'p', assignee_type: 'member', assignee_id: 'u1', labels: [{ id: 'l', name: 'bug' }, { id: 'x' }], updated_at: '2026-01-01T00:00:00Z' })
     assert.deepEqual(
       [i.status, i.parentId, i.projectId, i.assignee, i.labels, i.updatedAt],
-      ['in_review', 'p', null, 'member:u1', [{ id: 'l', name: 'bug' }], Date.parse('2026-01-01T00:00:00Z')]
+      ['qa_2', 'p', null, 'member:u1', [{ id: 'l', name: 'bug' }], Date.parse('2026-01-01T00:00:00Z')]
     )
     assert.equal(parseIssue({ id: 'j', status: 'todo' }).assignee, '')
   })

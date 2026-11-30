@@ -1,5 +1,5 @@
 // Made-up data for the panel tests and `orca plugin check`.
-import type { Detail, Listing, State } from './protocol'
+import { BUILT_IN, type Detail, type Listing, type State } from './protocol'
 import { buildTree, type Item } from './tree'
 
 const NOW = Date.now()
@@ -27,7 +27,8 @@ export const STATE: State = {
   workspaceSetting: 'acme',
   live: true,
   unread: 2,
-  counts: { in_review: 12, in_progress: 3, todo: 7, blocked: 1, done: 40 },
+  statuses: [...BUILT_IN, { key: 'qa_check', name: '验收', category: 'started', archived: false }],
+  counts: { backlog: 2, todo: 7, in_progress: 3, in_review: 12, blocked: 1, done: 40, cancelled: 0, qa_check: 4 },
   options: {
     assignee: [
       { value: 'none', label: '未分配' },
@@ -58,7 +59,8 @@ export const LISTING: Listing = {
   sections: buildTree([
     item('i1', 'Checkout times out', { status: 'in_review', groups: [''] }),
     item('i2', 'Retry budget', { status: 'in_review', parentId: 'i1', groups: [''], at: ago(10) }),
-    item('i3', 'Dark mode contrast', { status: 'in_review', groups: [''], at: ago(90) })
+    item('i3', 'Dark mode contrast', { status: 'in_review', groups: [''], at: ago(90) }),
+    item('i4', 'Release notes', { status: 'qa_check', groups: [''], at: ago(200) })
   ]),
   total: 12,
   error: null

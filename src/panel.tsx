@@ -1,4 +1,4 @@
-// The Multica panel: inbox tree, status tabs, issue detail, connect form.
+// The Multica panel: inbox tree, issues by status, issue detail, connect form.
 import {
   atom,
   Box,
@@ -33,26 +33,35 @@ import {
 import type { Detail, Filters, GroupBy, Listing, Outcome, Section, State, TreeNode } from './protocol'
 import { age } from './tree'
 
-export const STATUS: Record<string, { mark: string; tone?: Tone; label: string }> = {
-  in_review: { mark: '◑', tone: 'accent', label: '待复核' },
-  in_progress: { mark: '◐', tone: 'warning', label: '处理中' },
-  todo: { mark: '○', label: '待办' },
-  blocked: { mark: '⊘', tone: 'danger', label: '阻塞' },
-  done: { mark: '●', tone: 'success', label: '已完成' },
-  backlog: { mark: '◌', label: '待规划' },
-  cancelled: { mark: '⊘', label: '已取消' }
+type Look = [mark: string, tone?: Tone]
+/** Built-ins carry Multica's own Chinese names; a custom status shows its workspace name. */
+const BUILT_IN: Record<string, [string, ...Look]> = {
+  backlog: ['待规划', '◌'],
+  todo: ['待办', '○'],
+  in_progress: ['进行中', '◐', 'warning'],
+  in_review: ['审核中', '◑', 'accent'],
+  blocked: ['已阻塞', '⊘', 'danger'],
+  done: ['已完成', '●', 'success'],
+  cancelled: ['已取消', '⊘']
 }
-const TABS = ['in_review', 'in_progress', 'todo', 'blocked', 'done']
+const BY_CATEGORY: Record<string, Look> = { unstarted: ['○'], started: ['◐', 'warning'], done: ['●', 'success'], closed: ['⊘'] }
+function look(key: string): { name: string; mark: string; tone?: Tone } {
+  const b = BUILT_IN[key]
+  if (b) return { name: b[0], mark: b[1], tone: b[2] }
+  const st = read(state)?.statuses.find((x) => x.key === key)
+  const [mark, tone] = BY_CATEGORY[st?.category ?? ''] ?? ['·']
+  return { name: st?.name ?? key, mark, tone }
+}
 const FILTERS: [field: string, name: string][] = [
   ['assignee', '经办人'],
   ['label', '标签']
 ]
-const statusOptions = Object.entries(STATUS).map(([value, s]) => ({ value, label: s.label }))
 
 export const state = atom<State | null>(null)
 export const inbox = atom<Listing | null>(null)
 export const listing = atom<Listing | null>(null)
 export const tab = atom('tab', 'inbox', { persist: 'plugin' })
+export const status = atom('status', 'in_review', { persist: 'plugin' })
 export const closed = atom<string[]>('closed', [], { persist: 'plugin' })
 export const text = atom('text', '', { persist: 'plugin' })
 export const filters = atom<Filters>('filters', {}, { persist: 'plugin' })
@@ -70,15 +79,15 @@ const action = atom('status:done')
 const batchText = atom('')
 const confirming = atom(false)
 const outcomes = atom<Outcome[] | null>(null)
-const draft = atom({ status: '', assignee: '', comment: '' })
+const comment = atom('')
 
 const errorText = (e: unknown) => (e as Error).message || String(e)
 
-async function run<T>(work: () => Promise<T>, done?: string): Promise<T | undefined> {
+async function run<T>(work: () => Promise<T>): Promise<T | undefined> {
   set(busy, true)
   try {
     const out = await work()
-    set(notice, done ? { tone: 'success', text: done } : null)
+    set(notice, null)
     return out
   } catch (e) {
     set(notice, { tone: 'danger', text: errorText(e) })
@@ -89,20 +98,28 @@ async function run<T>(work: () => Promise<T>, done?: string): Promise<T | undefi
 
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 async function loadTab(): Promise<void> {
-  const status = read(tab)
-  if (status === 'inbox' || read(state)?.conn !== 'ok') return
+  if (read(tab) === 'inbox' || read(state)?.conn !== 'ok') return
   try {
-    set(listing, await plugin.request('issues.query', { status, text: read(text), filters: read(filters), groupBy: read(groupBy) }))
+    set(listing, await plugin.request('issues.query', { status: read(status), text: read(text), filters: read(filters), groupBy: read(groupBy) }))
   } catch (e) {
     set(listing, { sections: [], total: 0, error: errorText(e) })
   }
+}
+/** A new query shows other issues, so a batch selection made on the old one is dropped. */
+function requery(change: () => void, delayMs = 0): void {
+  change()
+  set(picked, [])
+  set(confirming, false)
+  set(outcomes, null)
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => void loadTab(), delayMs)
 }
 
 async function openIssue(id: string, note = ''): Promise<void> {
   set(openId, id)
   set(openNote, note)
   set(detail, null)
-  set(draft, { status: '', assignee: '', comment: '' })
+  set(comment, '')
   await reloadDetail()
 }
 async function reloadDetail(): Promise<void> {
@@ -124,10 +141,8 @@ async function write(ids: string[], what: string): Promise<Outcome[] | undefined
       ? plugin.request('issues.comment', { ids, text: value })
       : plugin.request('issues.update', kind === 'status' ? { ids, status: value } : { ids, assignee: value })
   )
-  if (out) {
-    const failed = out.filter((o) => o.error)
-    set(notice, failed.length ? { tone: 'danger', text: `${failed.length} 个失败：${failed[0].error}` } : { tone: 'success', text: '已保存' })
-  }
+  const failed = out?.filter((o) => o.error) ?? []
+  if (failed.length) set(notice, { tone: 'danger', text: `${failed.length} 个失败：${failed[0].error}` })
   return out
 }
 
@@ -152,14 +167,12 @@ export function setup(ctx: PanelContext): void {
   void plugin.request('inbox.get').then((l) => set(inbox, l))
 }
 
-function Mark({ status }: { status: string }) {
-  const s = STATUS[status]
-  return s ? (
-    <Text tone={s.tone} muted={!s.tone}>
-      {s.mark}
+function Mark({ status: key }: { status: string }) {
+  const l = look(key)
+  return (
+    <Text tone={l.tone} muted={!l.tone}>
+      {l.mark}
     </Text>
-  ) : (
-    <Text muted>·</Text>
   )
 }
 
@@ -240,37 +253,30 @@ function IssuesTab({ s }: { s: State }) {
   const f = read(filters)
   const count = (nodes: TreeNode[]): number => nodes.reduce((n, x) => n + 1 + count(x.children), 0)
   const shown = data?.sections.reduce((n, sec) => n + count(sec.nodes), 0) ?? 0
-  const reload = () => void loadTab()
+  const statuses = s.statuses.filter((st) => !st.archived || s.counts[st.key])
   return (
     <Stack gap="sm">
+      <Select
+        label="状态"
+        labelHidden
+        value={read(status)}
+        options={statuses.map((st) => ({ value: st.key, label: `${look(st.key).name} ${s.counts[st.key] ?? ''}`.trim() }))}
+        onChange={(v) => requery(() => set(status, v))}
+      />
       <Row gap="xs" align="center">
         <Box grow>
-          <Input
-            label="搜索"
-            labelHidden
-            type="search"
-            placeholder="搜索标题或编号"
-            defaultValue={read(text)}
-            onChange={(v) => {
-              set(text, v)
-              clearTimeout(searchTimer)
-              searchTimer = setTimeout(reload, 300)
-            }}
-          />
+          <Input label="搜索" labelHidden type="search" placeholder="标题或编号" defaultValue={read(text)} onChange={(v) => requery(() => set(text, v), 300)} />
         </Box>
         <Select
           label="分组"
           labelHidden
           value={read(groupBy)}
           options={[
-            { value: 'parent', label: '按父问题' },
-            { value: 'project', label: '按项目' },
-            { value: 'label', label: '按标签' }
+            { value: 'parent', label: '父问题' },
+            { value: 'project', label: '项目' },
+            { value: 'label', label: '标签' }
           ]}
-          onChange={(v) => {
-            set(groupBy, v as GroupBy)
-            reload()
-          }}
+          onChange={(v) => requery(() => set(groupBy, v as GroupBy))}
         />
         <Button size="sm" variant={read(selecting) ? 'solid' : 'outline'} onPress={() => (set(selecting, !read(selecting)), set(picked, []), set(outcomes, null), set(confirming, false))}>
           批量
@@ -287,10 +293,7 @@ function IssuesTab({ s }: { s: State }) {
                     key={o.value}
                     label={o.label}
                     checked={chosen.includes(o.value)}
-                    onChange={(on) => {
-                      update(filters, (all) => ({ ...all, [field]: on ? [...chosen, o.value] : chosen.filter((v) => v !== o.value) }))
-                      reload()
-                    }}
+                    onChange={(on) => requery(() => update(filters, (all) => ({ ...all, [field]: on ? [...chosen, o.value] : chosen.filter((v) => v !== o.value) })))}
                   />
                 ))}
               </Box>
@@ -298,7 +301,7 @@ function IssuesTab({ s }: { s: State }) {
           )
         })}
       </Row>
-      {read(selecting) ? <BatchBar /> : null}
+      {read(selecting) ? <BatchBar s={s} /> : null}
       {data && data.total > shown ? <Text muted size="xs">{`${shown} / ${data.total}`}</Text> : null}
       <Tree data={data} empty="没有问题" />
     </Stack>
@@ -310,27 +313,27 @@ function titleOf(id: string): string {
   return read(listing)?.sections.map((s) => find(s.nodes)).find(Boolean) ?? id
 }
 
-function BatchBar() {
+function BatchBar({ s }: { s: State }) {
   const ids = read(picked)
   const what = read(action)
-  const label = what === 'comment' ? '评论' : `设为「${STATUS[what.slice(7)]?.label}」`
+  const label = what === 'comment' ? '评论' : `设为「${look(what.slice(7)).name}」`
   const done = read(outcomes)
   if (done) {
     const failed = done.filter((o) => o.error)
     return (
-      <Callout tone={failed.length ? 'danger' : 'success'} title={`完成 ${done.length - failed.length} 个，失败 ${failed.length} 个`}>
+      <Callout tone={failed.length ? 'danger' : 'success'} title={`完成 ${done.length - failed.length}，失败 ${failed.length}`}>
         {failed.map((o) => (
           <Text key={o.id} size="xs">{`${titleOf(o.id)}：${o.error}`}</Text>
         ))}
         <Button size="sm" variant="ghost" onPress={() => (set(outcomes, null), set(picked, failed.map((o) => o.id)))}>
-          {failed.length ? '重选失败项' : '继续'}
+          {failed.length ? '选中失败项' : '继续'}
         </Button>
       </Callout>
     )
   }
   if (read(confirming))
     return (
-      <Callout tone="warning" title={`将对 ${ids.length} 个问题${label}`}>
+      <Callout tone="warning" title={`${ids.length} 项将${label}`}>
         <Row gap="xs">
           <Button
             size="sm"
@@ -353,12 +356,12 @@ function BatchBar() {
   return (
     <Stack gap="xs">
       <Row gap="xs" align="center">
-        <Text size="sm">{`已选 ${ids.length}`}</Text>
+        <Text size="sm">{`${ids.length} 项`}</Text>
         <Select
-          label="批量操作"
+          label="操作"
           labelHidden
           value={what}
-          options={[...TABS.map((t) => ({ value: `status:${t}`, label: `设为${STATUS[t].label}` })), { value: 'comment', label: '评论' }]}
+          options={[...s.statuses.filter((st) => !st.archived).map((st) => ({ value: `status:${st.key}`, label: `设为${look(st.key).name}` })), { value: 'comment', label: '评论' }]}
           onChange={(v) => set(action, v)}
         />
         <Button size="sm" disabled={!ids.length || (what === 'comment' && !read(batchText).trim())} onPress={() => set(confirming, true)}>
@@ -372,7 +375,6 @@ function BatchBar() {
 
 function DetailView({ s }: { s: State }) {
   const d = read(detail)
-  const dr = read(draft)
   const back = () => (set(openId, null), set(detail, null))
   if (!d)
     return (
@@ -384,11 +386,10 @@ function DetailView({ s }: { s: State }) {
       </Stack>
     )
   const note = read(openNote)
-  const after = async (out: Outcome[] | undefined) => {
-    if (out && !out.some((o) => o.error)) {
-      set(draft, { status: '', assignee: '', comment: '' })
-      await reloadDetail()
-    }
+  const st = look(d.status)
+  const change = async (what: string) => {
+    const out = await write([d.id], what)
+    if (out && !out.some((o) => o.error)) await reloadDetail()
   }
   return (
     <Stack gap="sm">
@@ -398,22 +399,37 @@ function DetailView({ s }: { s: State }) {
         </Button>
         {s.canOpenApp ? (
           <Button size="sm" variant="outline" icon="open-external" onPress={() => run(() => plugin.request('issue.openApp', { id: d.id }))}>
-            在 Multica 中打开
+            应用打开
           </Button>
         ) : null}
         <Button size="sm" variant="outline" icon="globe" onPress={() => run(() => host.call('shell.openExternal', { url: d.webUrl }))}>
-          在浏览器中打开
+          网页打开
         </Button>
       </Row>
       <Heading level={2}>{d.title}</Heading>
       <KeyValue
         items={[
           { label: '编号', value: d.identifier, code: true },
-          { label: '状态', value: STATUS[d.status]?.label ?? d.status, tone: STATUS[d.status]?.tone },
-          { label: '经办人', value: d.assigneeName || '未分配' },
           { label: '更新', value: `${age(d.updatedAt, Date.now())}前` },
           ...(note ? [{ label: '最新通知', value: note }] : [])
         ]}
+      />
+      <Select
+        label="状态"
+        value={d.status}
+        options={[
+          ...s.statuses.filter((x) => !x.archived || x.key === d.status).map((x) => ({ value: x.key, label: look(x.key).name })),
+          ...(s.statuses.some((x) => x.key === d.status) ? [] : [{ value: d.status, label: st.name }])
+        ]}
+        disabled={read(busy)}
+        onChange={(v) => void change(`status:${v}`)}
+      />
+      <Select
+        label="经办人"
+        value={d.assignee || 'none'}
+        options={s.options.assignee ?? []}
+        disabled={read(busy)}
+        onChange={(v) => void change(`assignee:${v === 'none' ? '' : v}`)}
       />
       <Collapsible title="描述" defaultOpen={!!d.description}>
         {d.description ? <Markdown content={d.description} /> : <Text muted>无</Text>}
@@ -428,31 +444,17 @@ function DetailView({ s }: { s: State }) {
           ))}
         </Stack>
       </Collapsible>
-      <Row gap="xs" align="end">
-        <Box grow>
-          <Select label="设置状态" value={dr.status || d.status} options={statusOptions} onChange={(v) => update(draft, (x) => ({ ...x, status: v }))} />
-        </Box>
-        <Button size="sm" disabled={!dr.status || dr.status === d.status || read(busy)} onPress={async () => after(await write([d.id], `status:${dr.status}`))}>
-          应用
-        </Button>
-      </Row>
-      <Row gap="xs" align="end">
-        <Box grow>
-          <Select
-            label="经办人"
-            value={dr.assignee || d.assignee || 'none'}
-            options={s.options.assignee ?? []}
-            onChange={(v) => update(draft, (x) => ({ ...x, assignee: v }))}
-          />
-        </Box>
-        <Button size="sm" disabled={!dr.assignee || read(busy)} onPress={async () => after(await write([d.id], `assignee:${dr.assignee === 'none' ? '' : dr.assignee}`))}>
-          应用
-        </Button>
-      </Row>
-      <Textarea label="添加评论" rows={3} value={dr.comment} onChange={(v) => update(draft, (x) => ({ ...x, comment: v }))} />
+      <Textarea label="评论" labelHidden placeholder="写评论（不触发智能体）" rows={3} value={read(comment)} onChange={(v) => set(comment, v)} />
       <Row>
-        <Button size="sm" disabled={!dr.comment.trim() || read(busy)} onPress={async () => after(await write([d.id], `comment:${dr.comment}`))}>
-          发表评论
+        <Button
+          size="sm"
+          disabled={!read(comment).trim() || read(busy)}
+          onPress={async () => {
+            await change(`comment:${read(comment)}`)
+            set(comment, '')
+          }}
+        >
+          发送
         </Button>
       </Row>
     </Stack>
@@ -471,7 +473,8 @@ function ConnectView({ s }: { s: State }) {
   }
   return (
     <Stack gap="sm">
-      <Heading level={2}>连接 Multica</Heading>
+      <Heading level={2}>连接</Heading>
+      {s.conn === 'off' && s.message ? <Callout tone="warning">{s.message}</Callout> : null}
       <Input label="Server URL" defaultValue={s.serverUrl} onChange={(v) => update(form, (x) => ({ ...x, serverUrl: v }))} />
       <Field label="工作区" description="留空：token 唯一的工作区">
         <Input label="工作区" labelHidden placeholder="slug 或 ID" defaultValue={s.workspaceSetting} onChange={(v) => update(form, (x) => ({ ...x, workspace: v }))} />
@@ -479,7 +482,7 @@ function ConnectView({ s }: { s: State }) {
       <Input label="Token" type="password" placeholder={s.conn === 'off' ? 'mul_…' : '已保存；填写即替换'} value={f.token ?? ''} onChange={(v) => update(form, (x) => ({ ...x, token: v }))} />
       <Row gap="xs">
         <Button tone="accent" disabled={read(busy) || (s.conn === 'off' && !f.token?.trim())} onPress={save}>
-          保存并连接
+          连接
         </Button>
         {s.conn !== 'off' ? (
           <Button variant="ghost" onPress={() => set(settingsOpen, false)}>
@@ -488,7 +491,7 @@ function ConnectView({ s }: { s: State }) {
         ) : null}
         {s.conn !== 'off' ? (
           <Button variant="ghost" tone="danger" onPress={() => run(async () => set(state, await plugin.request('disconnect')))}>
-            删除 token
+            断开
           </Button>
         ) : null}
       </Row>
@@ -525,7 +528,7 @@ export default function Panel() {
       ) : (
         <Stack gap="sm">
           {s.conn === 'auth' || s.conn === 'error' ? (
-            <Callout tone="danger" title={s.conn === 'auth' ? '认证失败' : '连接失败'}>
+            <Callout tone="danger" title={s.conn === 'auth' ? 'token 无效' : '无法连接'}>
               {s.message}
             </Callout>
           ) : null}
@@ -533,20 +536,17 @@ export default function Panel() {
             label="视图"
             value={read(tab)}
             onChange={(v) => {
-              set(tab, v)
               set(listing, null)
               set(selecting, false)
-              void loadTab()
+              requery(() => set(tab, v))
             }}
           >
             <Tab value="inbox" label={`收件箱 ${s.unread}`}>
               <Tree data={read(inbox)} empty="收件箱为空" />
             </Tab>
-            {TABS.map((t) => (
-              <Tab key={t} value={t} label={s.counts[t] === undefined ? STATUS[t].label : `${STATUS[t].label} ${s.counts[t]}`}>
-                <IssuesTab s={s} />
-              </Tab>
-            ))}
+            <Tab value="issues" label="问题">
+              <IssuesTab s={s} />
+            </Tab>
           </Tabs>
         </Stack>
       )}

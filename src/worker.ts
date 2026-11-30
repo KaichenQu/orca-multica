@@ -2,15 +2,19 @@
 // answers the panel, and keeps the status bar and notifications current.
 import { execFile } from 'node:child_process'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { api, HttpError, noteBody, openLive, parseInbox, parseIssue, rows, type Issue, type Live, type Session, type SocketCtor } from './multica'
-import type { Detail, IssueQuery, Listing, Option, Outcome, State } from './protocol'
+import { api, HttpError, isId, noteBody, openLive, parseInbox, parseIssue, rows, safeServer, timing, type InboxEvent, type Issue, type Live, type Session, type SocketCtor } from './multica'
+import { BUILT_IN, type Detail, type IssueQuery, type Listing, type Option, type Outcome, type State } from './protocol'
 import { buildTree, inboxItems, issueItems, NO_PROJECT } from './tree'
 
-export const TABS = ['in_review', 'in_progress', 'todo', 'blocked', 'done']
 const CLOUD_APP = 'https://multica.ai'
 const SNAPSHOT = 'inbox'
-const META_TTL_MS = 5 * 60_000
+const META_TTL_SEC = 300
 const LIVE_POLL_SEC = 600
+/** Realtime events batch for a second, and never wait longer than five in a busy workspace. */
+const SOON_SEC = 1
+const SOON_MAX_SEC = 5
+const INBOX_EVENTS = new Set(['inbox:new', 'inbox:read', 'inbox:unread', 'inbox:archived', 'inbox:unarchived', 'inbox:deleted', 'inbox:snoozed', 'inbox:unsnoozed'])
+const ISSUE_EVENTS = new Set(['issue:created', 'issue:updated', 'issue:deleted', 'issue_labels:changed'])
 
 /** What the worker reaches outside Orca; tests replace it. */
 export const system = {
@@ -25,6 +29,20 @@ const FILTER_QUERY: Record<string, (values: string[]) => Record<string, string |
   label: (v) => ({ label_ids: v.join(',') })
 }
 
+const originOf = (url: string) => {
+  try {
+    return new URL(url).origin
+  } catch {
+    return ''
+  }
+}
+const checkId = (id: unknown) => {
+  if (!isId(id)) throw new Error(`无效的问题 ID：${String(id).slice(0, 40)}`)
+  return id
+}
+
+type Soon = 'inbox' | 'tree' | 'issues' | 'statuses' | 'stale'
+
 let stop = () => {}
 export function deactivate(): void {
   stop()
@@ -33,7 +51,7 @@ export function deactivate(): void {
 export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const readConfig = async () => {
     const s = await orca.settings.get()
-    const text = (k: string, d = '') => (typeof s[k] === 'string' ? (s[k] as string).trim() : d)
+    const text = (k: string) => (typeof s[k] === 'string' ? (s[k] as string).trim().replace(/\/+$/, '') : '')
     return {
       serverUrl: text('serverUrl') || 'https://api.multica.ai',
       workspace: text('workspace'),
@@ -44,19 +62,26 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   }
   let cfg = await readConfig()
   let token = await orca.secrets.get('token')
+  /** The server origin the token was entered for; it is sent nowhere else. */
+  let tokenOrigin = await orca.secrets.get('tokenOrigin')
+  /** Bumped by every connect and disconnect: work and sockets of an older generation drop out. */
+  let gen = 0
   let session: (Session & { workspaceId: string }) | null = null
   let slug = ''
   let appUrl = ''
   let live: Live | null = null
   let timer: ReturnType<typeof setTimeout> | undefined
   let soonTimer: ReturnType<typeof setTimeout> | undefined
+  let soonSince = 0
+  let lastSync = 0
   let stopped = false
-  const soon = new Set<'inbox' | 'issues'>()
+  const soon = new Set<Soon>()
   const names = new Map<string, string>()
   const projects = new Map<string, string>()
   const issues = new Map<string, Issue>()
   const gone = new Set<string>()
   let issuesAt = 0
+  let events: InboxEvent[] | null = null
   /** Unread inbox keys at the last sync; null until the first sync of a connection. */
   let known: Set<string> | null = null
   const state: State = {
@@ -68,6 +93,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     workspaceSetting: cfg.workspace,
     live: false,
     unread: 0,
+    statuses: BUILT_IN,
     counts: {},
     options: { assignee: [], label: [] },
     canOpenApp: system.platform === 'darwin'
@@ -86,42 +112,52 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       id: 'inbox',
       text: state.conn === 'off' ? 'Multica 未连接' : `收件箱 ${state.unread}`,
       tone: bad ? 'danger' : 'neutral',
-      tooltip: bad ? state.message : '刷新 Multica'
+      tooltip: bad || state.conn === 'off' ? state.message || '刷新 Multica' : '刷新 Multica'
     })
+  }
+  const teardown = () => {
+    gen++
+    live?.close()
+    live = null
+    session = null
+    events = null
+    state.live = false
+    clearTimeout(soonTimer)
+    soon.clear()
+    soonSince = 0
   }
   const fail = (e: unknown) => {
     const auth = e instanceof HttpError && (e.status === 401 || e.status === 403)
     state.conn = auth ? 'auth' : 'error'
     state.message = (e as Error).message
-    if (auth) disconnectLive()
+    if (auth) teardown()
     publish()
   }
   const need = () => {
     if (!session) throw new Error(state.message || '未连接 Multica')
     return session
   }
-  const disconnectLive = () => {
-    live?.close()
-    live = null
-    session = null
-    state.live = false
+  const off = (message: string) => {
+    Object.assign(state, { conn: 'off', message })
+    publish()
+    return false
   }
 
+  /** The latest call wins: an earlier connect still awaiting the server gives up when it resumes. */
   async function connect(): Promise<boolean> {
-    disconnectLive()
+    teardown()
+    const g = gen
     known = null
-    if (!token) {
-      state.conn = 'off'
-      state.message = ''
-      publish()
-      return false
-    }
-    state.conn = 'connecting'
+    if (!token) return off('')
+    if (!safeServer(cfg.serverUrl)) return off('Server URL 须为 https（本机地址除外）')
+    if (originOf(cfg.serverUrl) !== tokenOrigin) return off('Server URL 已更换，请重新填写 token')
+    Object.assign(state, { conn: 'connecting', message: '' })
     publish()
     try {
       const base = { server: cfg.serverUrl, token }
       const me = await api<{ name?: string; email?: string }>(base, 'GET', '/api/me')
       const spaces = rows(await api(base, 'GET', '/api/workspaces'), 'workspaces')
+      if (g !== gen) return false
       const want = cfg.workspace.toLowerCase()
       const slugs = spaces.map((w) => String(w.slug)).join('、')
       const ws = want ? spaces.find((w) => String(w.id).toLowerCase() === want || String(w.slug).toLowerCase() === want) : spaces.length === 1 ? spaces[0] : undefined
@@ -137,8 +173,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         list('/api/agents', 'agents'),
         list('/api/labels', 'labels'),
         list('/api/projects', 'projects', { include_archived: 'true' }),
-        api<{ daemon_app_url?: string; daemon_setup_target?: string }>(s, 'GET', '/api/config').catch(() => ({}) as Record<string, string>)
+        api<{ daemon_app_url?: string; daemon_setup_target?: string }>(s, 'GET', '/api/config').catch(() => ({}) as Record<string, string>),
+        loadStatuses(s)
       ])
+      if (g !== gen) return false
       names.clear()
       for (const m of members) names.set(`member:${m.user_id}`, String(m.name || m.email))
       for (const a of agents) names.set(`agent:${a.id}`, String(a.name))
@@ -152,56 +190,93 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       slug = String(ws.slug || ws.id)
       session = s
       Object.assign(state, { conn: 'ok', message: '', user: String(me.name || me.email || ''), workspace: slug })
-      live = openLive(s, onLive, (up) => {
-        state.live = up
-        publish()
-        schedule()
-      }, system.Socket)
+      let acks = 0
+      live = openLive(
+        s,
+        (type, payload) => g === gen && onLive(type, payload),
+        (up) => {
+          if (g !== gen) return
+          state.live = up
+          publish()
+          schedule()
+          // A reconnect may have missed events: catch up.
+          if (up && acks++) for (const k of ['inbox', 'issues'] as const) later(k)
+        },
+        system.Socket
+      )
       publish()
       return true
     } catch (e) {
-      fail(e)
+      if (g === gen) fail(e)
       return false
     }
   }
 
-  function onLive(type: string) {
-    if (type.startsWith('inbox:')) soon.add('inbox')
-    else if (type.startsWith('issue') || type.startsWith('comment')) soon.add('issues')
-    else return
+  /** The workspace's statuses, custom ones included; built-ins on a server without the catalog. */
+  async function loadStatuses(s: Session) {
+    const list = await api(s, 'GET', '/api/issue-statuses', { query: { include_archived: 'true' } })
+      .then((d) => rows(d, 'statuses'))
+      .catch(() => null)
+    state.statuses = list?.length
+      ? list.map((r) => ({ key: String(r.key), name: String(r.name || r.key), category: String(r.category), archived: !!r.archived_at }))
+      : BUILT_IN
+  }
+
+  function onLive(type: string, payload: Record<string, unknown>) {
+    if (INBOX_EVENTS.has(type)) later('inbox')
+    else if (ISSUE_EVENTS.has(type)) {
+      const id = (payload.issue as { id?: unknown } | undefined)?.id ?? payload.issue_id
+      if (typeof id === 'string' && issues.delete(id)) later('tree')
+      later('issues')
+    } else if (type === 'issue_status:changed') later('statuses')
+    else if (type.startsWith('comment:')) later('stale')
+  }
+
+  function later(kind: Soon) {
+    soon.add(kind)
+    soonSince ||= Date.now()
     clearTimeout(soonTimer)
+    const wait = Math.min(SOON_SEC * timing.secondMs, soonSince + SOON_MAX_SEC * timing.secondMs - Date.now())
+    const g = gen
     soonTimer = setTimeout(() => {
       const what = new Set(soon)
       soon.clear()
+      soonSince = 0
       void (async () => {
         try {
-          if (what.has('inbox')) await syncInbox()
-          if (what.has('issues')) await syncIssues()
+          if (what.has('statuses')) await loadStatuses(need())
+          if (what.has('inbox') || what.has('tree')) await syncInbox(what.has('inbox'))
+          if (what.has('issues') || what.has('statuses')) await syncIssues()
+          else if (what.has('stale')) orca.panels.post('stale', { at: Date.now() })
         } catch (e) {
-          fail(e)
+          if (g === gen) fail(e)
         }
       })()
-    }, 1000)
+    }, Math.max(0, wait))
   }
 
-  async function syncInbox(): Promise<void> {
+  /** Reads the inbox (or reuses the last read), fills in issues and their parents, rebuilds the tree. */
+  async function syncInbox(read = true): Promise<void> {
     const s = need()
+    const g = gen
     try {
-      const events = parseInbox(await api(s, 'GET', '/api/inbox'))
-      if (Date.now() - issuesAt > META_TTL_MS) {
+      if (read || !events) events = parseInbox(await api(s, 'GET', '/api/inbox'))
+      if (Date.now() - issuesAt > META_TTL_SEC * timing.secondMs) {
         issues.clear()
         gone.clear()
         issuesAt = Date.now()
       }
-      // The issues behind the notifications, then their ancestors, a level per round.
-      const missing = (ids: (string | null | undefined)[]) => [...new Set(ids)].filter((id): id is string => !!id && !issues.has(id) && !gone.has(id))
-      for (let ids = missing(events.map((e) => e.issueId)); ids.length; ids = missing(ids.map((id) => issues.get(id)?.parentId))) {
+      const missing = (ids: (string | null | undefined)[]) => [...new Set(ids)].filter((id): id is string => isId(id) && !issues.has(id) && !gone.has(id))
+      // The issues behind the notifications, any parent not yet known, a level per round.
+      const pending = () => missing([...events!.map((e) => e.issueId), ...[...issues.values()].map((i) => i.parentId)])
+      for (let ids = pending(); ids.length; ids = pending()) {
         for (let i = 0; i < ids.length; i += 100) {
           const page = rows(await api(s, 'GET', '/api/issues', { query: { ids: ids.slice(i, i + 100).join(','), limit: 100 } }), 'issues')
           for (const r of page.map(parseIssue)) issues.set(r.id, r)
         }
         for (const id of ids) if (!issues.has(id)) gone.add(id)
       }
+      if (g !== gen) return
       const items = inboxItems(events, issues, project, nameOf)
       const unread = items.filter((i) => i.unread)
       if (known && cfg.notify) {
@@ -216,7 +291,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       setInbox({ sections: buildTree(items), total: items.filter((i) => !i.dim).length, error: null }, unread.length)
     } catch (e) {
       if (e instanceof HttpError && (e.status === 401 || e.status === 403)) throw e
-      setInbox({ ...inbox, error: (e as Error).message }, state.unread)
+      if (g === gen) setInbox({ ...inbox, error: (e as Error).message }, state.unread)
     }
   }
 
@@ -233,10 +308,14 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     publish()
   }
 
+  /** Counts per status (exact keys: categories would merge statuses), then tells panels to re-read. */
   async function syncIssues(): Promise<void> {
     const s = need()
-    const totals = await Promise.all(TABS.map((st) => api<{ total?: number }>(s, 'GET', '/api/issues', { query: { status_category: st, limit: 1 } })))
-    const counts = Object.fromEntries(TABS.map((st, i) => [st, totals[i].total ?? 0]))
+    const g = gen
+    const keys = state.statuses.map((st) => st.key)
+    const totals = await Promise.all(keys.map((status) => api<{ total?: number }>(s, 'GET', '/api/issues', { query: { status, limit: 1 } })))
+    if (g !== gen) return
+    const counts = Object.fromEntries(keys.map((k, i) => [k, totals[i].total ?? 0]))
     if (JSON.stringify(counts) !== JSON.stringify(state.counts)) {
       state.counts = counts
       publish()
@@ -245,23 +324,27 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   }
 
   async function sync(): Promise<void> {
+    lastSync = Date.now()
     if (!session && !(await connect())) return
+    const g = gen
     try {
       await syncInbox()
       await syncIssues()
-      if (state.conn !== 'ok') {
+      if (g === gen && state.conn !== 'ok') {
         Object.assign(state, { conn: 'ok', message: '' })
         publish()
       }
     } catch (e) {
-      fail(e)
+      if (g === gen) fail(e)
     }
   }
 
+  /** Next poll counts from the last sync, so socket flaps cannot push it back. */
   function schedule() {
     clearTimeout(timer)
     if (!token || stopped) return
-    timer = setTimeout(() => void sync().then(schedule), (state.live ? Math.max(LIVE_POLL_SEC, cfg.pollSec) : cfg.pollSec) * 1000)
+    const every = (state.live ? Math.max(LIVE_POLL_SEC, cfg.pollSec) : cfg.pollSec) * timing.secondMs
+    timer = setTimeout(() => void sync().then(schedule), Math.max(0, lastSync + every - Date.now()))
   }
 
   async function restart(): Promise<void> {
@@ -277,13 +360,16 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const out: Outcome[] = []
     for (const id of ids) {
       try {
-        await write(s, id)
+        await write(s, checkId(id))
         out.push({ id, error: null })
       } catch (e) {
         out.push({ id, error: (e as Error).message })
       }
+      issues.delete(id)
     }
-    void syncIssues().catch(fail)
+    await syncInbox(false)
+      .then(syncIssues)
+      .catch(fail)
     return out
   }
 
@@ -296,40 +382,45 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   })
   orca.panels.handle('connect', async ({ serverUrl, workspace, token: next }) => {
     const url = serverUrl.trim().replace(/\/+$/, '')
-    if (!/^https?:\/\/[^/\s]+/.test(url)) throw new Error('Server URL 需以 http:// 或 https:// 开头')
+    if (!safeServer(url)) throw new Error('Server URL 须为 https（本机地址除外）')
     cfg = { ...cfg, serverUrl: url, workspace: workspace.trim() }
-    await orca.settings.set('serverUrl', cfg.serverUrl)
-    await orca.settings.set('workspace', cfg.workspace)
+    Object.assign(state, { serverUrl: cfg.serverUrl, workspaceSetting: cfg.workspace })
     if (next?.trim()) {
       token = next.trim()
+      tokenOrigin = originOf(url)
       await orca.secrets.set('token', token)
+      await orca.secrets.set('tokenOrigin', tokenOrigin)
     }
-    Object.assign(state, { serverUrl: cfg.serverUrl, workspaceSetting: cfg.workspace })
+    await orca.settings.set('serverUrl', cfg.serverUrl)
+    await orca.settings.set('workspace', cfg.workspace)
     await restart()
     return state
   })
   orca.panels.handle('disconnect', async () => {
-    await orca.secrets.delete('token')
-    await orca.storage.delete(SNAPSHOT)
-    token = null
+    teardown()
     clearTimeout(timer)
+    token = tokenOrigin = null
+    await orca.secrets.delete('token')
+    await orca.secrets.delete('tokenOrigin')
+    await orca.storage.delete(SNAPSHOT)
     inbox = { sections: [], total: 0, error: null }
     Object.assign(state, { unread: 0, counts: {}, user: '', workspace: '' })
     orca.panels.post('inbox', inbox)
-    await connect()
+    off('')
     return state
   })
   orca.panels.handle('issues.query', async (q: IssueQuery) => {
     const s = need()
-    const query: Record<string, string | number | undefined> = { status_category: q.status, q: q.text.trim(), limit: 100, sort: 'updated_at', direction: 'desc' }
+    const query: Record<string, string | number | undefined> = { status: q.status, q: q.text.trim(), limit: 100, sort: 'updated_at', direction: 'desc' }
     for (const [field, values] of Object.entries(q.filters)) if (values.length && FILTER_QUERY[field]) Object.assign(query, FILTER_QUERY[field](values))
-    // shortcut: the newest 100 matches only; add paging when a tab needs more than search finds.
+    // shortcut: the newest 100 matches only; add paging when a status needs more than search finds.
     const data = await api<{ total?: number }>(s, 'GET', '/api/issues', { query })
     const list = rows(data, 'issues').map(parseIssue)
     return { sections: buildTree(issueItems(list, q.groupBy, project)), total: data.total ?? list.length, error: null }
   })
   orca.panels.handle('issue.get', async ({ id }) => {
     const s = need()
+    checkId(id)
     const [raw, cs] = await Promise.all([api<Record<string, unknown>>(s, 'GET', `/api/issues/${id}`), api(s, 'GET', `/api/issues/${id}/comments`)])
     const i = parseIssue(raw)
     const comments = rows(cs, 'comments')
@@ -365,6 +456,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   })
   orca.panels.handle('issue.openApp', async ({ id }) => {
     if (system.platform !== 'darwin') throw new Error('Multica 应用打开仅支持 macOS')
+    checkId(id)
     const ident = issues.get(id)?.identifier || parseIssue(await api(need(), 'GET', `/api/issues/${id}`)).identifier || id
     try {
       await system.open(`multica://open/issue?url=${encodeURIComponent(`${appUrl}/${slug}/issues/${ident}`)}`)
@@ -390,8 +482,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   stop = () => {
     stopped = true
     clearTimeout(timer)
-    clearTimeout(soonTimer)
-    disconnectLive()
+    teardown()
   }
   publish()
   if (token) void restart()
