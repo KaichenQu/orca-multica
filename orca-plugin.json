@@ -1,7 +1,7 @@
 {
   "manifestVersion": 2,
   "id": "multica-inbox",
-  "name": "Multica",
+  "name": "Multica Inbox",
   "version": "0.1.0",
   "description": "Your Multica inbox as a tree, plus status tabs, search, filters, issue detail, comments and batch changes. The UI is in Chinese. Not affiliated with Multica.",
   "author": {
@@ -20,7 +20,7 @@
     "panels": [
       {
         "id": "multica",
-        "title": "Multica",
+        "title": "Multica Inbox",
         "icon": "star",
         "entry": "src/panel.tsx",
         "ui": "components"

@@ -659,7 +659,7 @@ export default function Panel() {
               ‹
             </Button>
           ) : null}
-          <Heading>Multica</Heading>
+          <Heading>Multica Inbox</Heading>
         </Row>
         <Row gap="none">
           <IconButton icon="refresh" label="刷新" variant="ghost" size="sm" disabled={!s || s.conn === 'off'} onPress={() => run(async () => set(state, await plugin.request('refresh')))} />

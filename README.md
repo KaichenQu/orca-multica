@@ -1,4 +1,4 @@
-# Multica for Orca
+# Multica Inbox for Orca
 
 An [Orca](https://github.com/stablyai/orca) plugin for [Multica](https://multica.ai): your inbox as
 a tree (project → parent issue → sub-issues), issues by status (the workspace's own statuses, custom ones included) with search and filters, issue detail
@@ -10,8 +10,8 @@ with Multica.
 Requires Orca ≥ 1.4.259 with plugins turned on.
 
 ```sh
-orca plugin install <git-url> --json                              # prints the access it asks for and a fingerprint
-orca plugin install <git-url> --json --approve <fingerprint>
+orca plugin install KaichenQu/orca-multica --json                              # prints the access it asks for and a fingerprint
+orca plugin install KaichenQu/orca-multica --json --approve <fingerprint>
 ```
 
 From a local clone:
