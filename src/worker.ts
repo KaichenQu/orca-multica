@@ -470,6 +470,25 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     if (!text.trim()) throw new Error('评论为空')
     return each(ids, (s, id) => api(s, 'POST', `/api/issues/${id}/comments`, { body: { content: noteBody(text) } }))
   })
+  orca.panels.handle('inbox.read', async ({ id }) => {
+    const s = need()
+    checkId(id)
+    const mine = (events ?? []).filter((e) => e.issueId === id && !e.read)
+    if (!mine.length) return { ok: true as const }
+    // The tree, tab count and status bar change now; the server read follows.
+    for (const e of mine) e.read = true
+    await syncInbox(false)
+    // The web inbox reads one row; the server reads the issue's other unread rows with it.
+    const newest = mine.reduce((a, b) => (b.at > a.at ? b : a))
+    try {
+      await api(s, 'POST', `/api/inbox/${encodeURIComponent(newest.id)}/read`)
+    } catch (e) {
+      for (const x of mine) x.read = false
+      await syncInbox(false)
+      throw new Error(`未能标为已读：${(e as Error).message}`)
+    }
+    return { ok: true as const }
+  })
   orca.panels.handle('issue.openApp', async ({ id }) => {
     if (system.platform !== 'darwin') throw new Error('Multica 应用打开仅支持 macOS')
     checkId(id)

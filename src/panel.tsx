@@ -204,7 +204,14 @@ function NodeRow({ node, name, depth, now }: { node: TreeNode; name: string; dep
             <Checkbox label={name} checked={read(picked).includes(id)} onChange={(on) => update(picked, (p) => (on ? [...p, id] : p.filter((x) => x !== id)))} />
           ) : (
             <List label={node.title}>
-              <ListItem onPress={() => id && openIssue(id, node.news)}>
+              <ListItem
+                onPress={() => {
+                  if (!id) return
+                  // Only inbox rows are ever unread; the issues tab and sub-issue lists read nothing.
+                  if (node.unread) void plugin.request('inbox.read', { id }).catch((e) => set(notice, { tone: 'warning', text: errorText(e) }))
+                  void openIssue(id, node.news)
+                }}
+              >
                 <Row gap="xs" align="center">
                   <Mark status={node.status} />
                   <Box grow minWidth={0}>

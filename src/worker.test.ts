@@ -118,6 +118,31 @@ describe('worker', () => {
     assert.deepEqual([d.progress, d.children.map((c) => c.key).sort()], [[2, 3], kids.map((k) => k.id).sort()])
   })
 
+  test('opening an inbox row reads its issue at once, then on the server; a failure puts it back', async () => {
+    const [a, b] = [issue(1), issue(2)]
+    await start({ issues: [a, b], inbox: [note(a, 9), note(a, 3), note(b, 1)] })
+    assert.equal((await state()).unread, 2)
+    fake!.delay = (r) => (r.method === 'POST' ? 100 : 0)
+    const done = worker!.request('inbox.read', { id: uid(1) })
+    await sleep(40)
+    const row = () => ((worker!.posts.filter((p) => p.event === 'inbox').at(-1)!.payload as Listing).sections[0].nodes.find((n) => n.key === uid(1)))!
+    assert.deepEqual([(await state()).unread, bar().text, row().unread, fake!.inbox.filter((n) => n.read).length], [1, '收件箱 1', false, 0], 'shown read before the server answers')
+    await done
+    assert.deepEqual(
+      fake!.seen.filter((r) => r.method === 'POST').map((r) => r.path),
+      [`/api/inbox/n-${uid(1)}-3/read`],
+      'one call, on the newest unread notification'
+    )
+    assert.deepEqual(fake!.inbox.map((n) => n.read), [true, true, false])
+    fake!.fail = (r) => (r.method === 'POST' ? 500 : undefined)
+    await assert.rejects(worker!.request('inbox.read', { id: uid(2) }), /未能标为已读/)
+    assert.deepEqual([(await state()).unread, bar().text, row().unread], [1, '收件箱 1', false])
+    const two = ((await worker!.request('inbox.get')) as Listing).sections[0].nodes.find((n) => n.key === uid(2))!
+    assert.equal(two.unread, true, 'put back after the failure')
+    await worker!.request('inbox.read', { id: uid(1) })
+    assert.equal(fake!.seen.filter((r) => r.method === 'POST').length, 2, 'an issue with nothing unread costs no call')
+  })
+
   test('statuses: counted and listed by exact key, custom ones included, never by category', async () => {
     const keys = ['in_review', 'in_review', 'in_progress', 'blocked', 'qa_check', 'todo', 'backlog', 'parked']
     const s = await start({ issues: keys.map((status, n) => issue(n + 1, { status })) })

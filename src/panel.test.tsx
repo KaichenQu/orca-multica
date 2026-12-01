@@ -99,11 +99,26 @@ describe('panel', () => {
     assert.deepEqual(view.persisted.plugin?.inboxView, { unread: true, mention: false, project: '未归项目' })
   })
 
+  test('opening a read inbox row or an issues-tab row reads nothing; a failed read shows a quiet notice', async () => {
+    view = await mount(panel, { host: host({ 'inbox.read': () => Promise.reject(new Error('未能标为已读：500')) }) })
+    await view.press(row('对账手册'))
+    assert.equal(sent.filter((c) => c.name === 'inbox.read').length, 0)
+    await view.press({ text: '返回' })
+    await view.press(row('退款接口'))
+    await view.settled()
+    assert.ok(tree().includes('未能标为已读：500'), 'a quiet notice')
+    await view.unmount()
+    view = await mount(panel, { host: host(), ...onIssues })
+    await view.press(row('对账接口'))
+    assert.equal(sent.filter((c) => c.name === 'inbox.read').length, 0)
+  })
+
   test('a row opens the detail; status, assignee and comment go to the worker', async () => {
     const ok = (input: { ids: string[] }): Outcome[] => input.ids.map((id) => ({ id, error: null }))
-    view = await mount(panel, { host: host({ 'issues.update': ok, 'issues.comment': ok, 'issue.openApp': () => ({ ok: true }) }) })
+    view = await mount(panel, { host: host({ 'issues.update': ok, 'issues.comment': ok, 'issue.openApp': () => ({ ok: true }), 'inbox.read': () => ({ ok: true }) }) })
     await view.press(row('回调重试'))
     assert.deepEqual(sent.find((c) => c.name === 'issue.get')!.input, { id: 'hook' })
+    assert.deepEqual(sent.find((c) => c.name === 'inbox.read')?.input, { id: 'hook' }, 'an unread row is read on opening')
     const t = tree()
     assert.ok(['【支付改造】回调重试：失败后按指数退避重试，超过上限转人工并通知值班', 'ACME-12'].every((x) => t.includes(`"${x}"`)), 'title, identifier')
     assert.deepEqual([view.valueOf({ label: '状态' }), view.valueOf({ label: '经办人' })], ['in_review', 'agent:a1'], 'status and assignee, shown by their controls')
@@ -119,7 +134,7 @@ describe('panel', () => {
     await view.press({ text: '发送' })
     await view.press({ text: '应用打开' })
     assert.deepEqual(
-      sent.filter((c) => c.name !== 'issue.get').map((c) => [c.name, c.input]),
+      sent.filter((c) => !['issue.get', 'inbox.read'].includes(c.name)).map((c) => [c.name, c.input]),
       [
         ['issues.update', { ids: ['hook'], status: 'qa_check' }],
         ['issues.update', { ids: ['hook'], assignee: '' }],

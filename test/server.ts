@@ -103,6 +103,15 @@ export async function startServer(data: { issues?: Raw[]; inbox?: Raw[]; workspa
     if (url.pathname === '/api/issue-statuses') return send(200, { statuses: STATUSES, total: STATUSES.length })
     if (url.pathname === '/api/config') return send(200, { daemon_setup_target: 'self_host', daemon_app_url: 'https://app.example.com/' })
     if (url.pathname === '/api/inbox') return send(200, db.inbox)
+    const read = /^\/api\/inbox\/([^/]+)\/read$/.exec(url.pathname)
+    if (read && req.method === 'POST') {
+      // As the server does: the item and every other unread item on its issue.
+      const item = db.inbox.find((n) => n.id === decodeURIComponent(read[1]))
+      if (!item) return send(404, { error: 'not found' })
+      const group = db.inbox.filter((n) => !n.read && (n === item || (item.issue_id && n.issue_id === item.issue_id)))
+      for (const n of group) n.read = true
+      return send(200, { ...item, count: group.length })
+    }
     if (url.pathname === '/api/issues/child-progress') {
       const parents = [...new Set(db.issues.map((i) => i.parent_issue_id).filter(Boolean))]
       const kids = (p: unknown) => db.issues.filter((i) => i.parent_issue_id === p)

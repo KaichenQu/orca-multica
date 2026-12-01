@@ -100,6 +100,8 @@ declare module 'orca' {
     'issues.update': { input: { ids: string[]; status?: string; assignee?: string }; output: Outcome[] }
     'issues.comment': { input: { ids: string[]; text: string }; output: Outcome[] }
     'issue.openApp': { input: { id: string }; output: { ok: true } }
+    /** Opening an inbox row reads its issue's notifications, as Multica's inbox does. */
+    'inbox.read': { input: { id: string }; output: { ok: true } }
   }
   interface PluginPanelEvents {
     state: State
