@@ -21,7 +21,7 @@
       {
         "id": "multica",
         "title": "Multica",
-        "icon": "bell",
+        "icon": "star",
         "entry": "src/panel.tsx",
         "ui": "components"
       }
@@ -36,7 +36,7 @@
       {
         "id": "inbox",
         "text": "Multica",
-        "icon": "bell",
+        "icon": "star",
         "tooltip": "刷新 Multica",
         "command": "multica-inbox.refresh"
       }
