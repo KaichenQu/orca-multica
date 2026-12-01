@@ -210,6 +210,40 @@ describe('worker', () => {
     assert.equal(bar().tone, 'danger')
   })
 
+  test('a refused token is not polled again until refresh', async () => {
+    timing.secondMs = 5
+    fake = await startServer({ issues: [issue(1)] })
+    const host = mockHost({ settings: { serverUrl: fake.url, pollIntervalSec: 20 }, secrets: { token: 'mul_revoked', tokenOrigin: fake.url } })
+    worker = await mountWorker(main, { host })
+    assert.equal((await settled()).conn, 'auth')
+    const me = () => fake!.seen.filter((r) => r.path === '/api/me').length
+    await sleep(300)
+    assert.equal(me(), 1, 'no poll after a 401')
+    await worker.request('refresh')
+    assert.equal(me(), 2, 'refresh tries again')
+  })
+
+  test('redirects are refused, oversized answers cut off, parent chains bounded', async () => {
+    const chain = Array.from({ length: 30 }, (_, n) => issue(n + 1, { parent_issue_id: uid(n + 2) }))
+    await start({ issues: chain, inbox: [note(chain[0], 1)] })
+    assert.equal((await state()).conn, 'ok')
+    const rounds = fake!.seen.filter((r) => r.path === '/api/issues' && r.query.get('ids')).length
+    assert.equal(rounds, 10, 'ten rounds at most: the inbox issue, then its parents a level at a time')
+    fake!.raw = (r, res) => {
+      const big = r.path === '/api/inbox'
+      if (!big && r.path !== `/api/issues/${uid(1)}`) return false
+      res.writeHead(big ? 200 : 302, big ? {} : { location: 'http://evil.example/' })
+      res.end(big ? `[${' '.repeat(9 << 20)}]` : '')
+      return true
+    }
+    await worker!.request('refresh')
+    assert.match(String(((await worker!.request('inbox.get')) as Listing).error), /超过 8 MB/)
+    const seen = fake!.seen.length
+    await assert.rejects(worker!.request('issue.get', { id: uid(1) }), /302 服务器要求跳转/)
+    await sleep(50)
+    assert.equal(fake!.seen.slice(seen).filter((r) => r.path === `/api/issues/${uid(1)}`).length, 1, 'asked once, the redirect not followed')
+  })
+
   test('workspace: by slug or id, the only one when empty, otherwise an error naming the choices', async () => {
     const two = [
       { id: 'w1', slug: 'acme' },
@@ -295,7 +329,7 @@ describe('worker', () => {
         ['Alice', 'first']
       ]
     )
-    assert.deepEqual([d.conclusion, d.assigneeName, d.webUrl], [null, 'Builder', 'https://app.example.com/acme/issues/ACME-1'])
+    assert.deepEqual([d.conclusion, d.assigneeName, d.webUrl], [{ label: '', lines: ['Body 1'] }, 'Builder', 'https://app.example.com/acme/issues/ACME-1'], 'a plain description shows its opening')
     assert.deepEqual(d.news, { actor: 'Builder', at: Date.parse('2026-11-02T00:00:00Z'), label: '', lines: ['second'] })
     const before = fake!.seen.length
     await assert.rejects(worker!.request('issue.get', { id: '../me' }), /无效的问题 ID/)
@@ -328,6 +362,33 @@ describe('worker', () => {
     )
     assert.equal((await state()).counts.done, 1)
     assert.ok(worker!.posts.some((p) => p.event === 'stale'))
+  })
+
+  test('no known web address: no link, and open in app refuses (the appUrl setting is the next test)', async () => {
+    fake = await startServer({ issues: [issue(1)] })
+    fake.config = { daemon_setup_target: 'self_host' }
+    const host = mockHost({ settings: { serverUrl: fake.url, workspace: 'acme' }, secrets: secrets(fake) })
+    worker = await mountWorker(main, { host })
+    await settled()
+    assert.equal(((await worker.request('issue.get', { id: uid(1) })) as Detail).webUrl, '')
+    const real = { ...main.system }
+    Object.assign(main.system, { platform: 'darwin', open: async () => {} })
+    try {
+      await assert.rejects(worker.request('issue.openApp', { id: uid(1) }), /appUrl/)
+    } finally {
+      Object.assign(main.system, real)
+    }
+  })
+
+  test('mark unread puts the newest notification of a read issue back on the server and in the tree', async () => {
+    const a = issue(1)
+    await start({ issues: [a], inbox: [note(a, 9, { read: true }), note(a, 3, { read: true })] })
+    assert.equal((await state()).unread, 0)
+    await worker!.request('inbox.unread', { id: uid(1) })
+    assert.deepEqual(fake!.seen.filter((r) => r.method === 'POST').map((r) => r.path), [`/api/inbox/n-${uid(1)}-3/unread`])
+    assert.deepEqual([(await state()).unread, fake!.inbox.map((n) => n.read)], [1, [true, false]])
+    await worker!.request('inbox.unread', { id: uid(1) })
+    assert.equal(fake!.seen.filter((r) => r.method === 'POST').length, 1, 'already unread: no call')
   })
 
   test('open in app hands multica://open/issue?url=<issue page> to the OS opener', async () => {

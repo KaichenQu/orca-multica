@@ -33,25 +33,15 @@ import {
   type PanelContext,
   type Tone
 } from 'orca'
-import type { Detail, Filters, GroupBy, Head, Listing, News, Outcome, Section, State, TreeNode } from './protocol'
+import { BUILT_IN, type Detail, type Filters, type GroupBy, type Head, type Listing, type News, type Outcome, type Section, type State, type TreeNode } from './protocol'
 import { age, shortName } from './tree'
 
-/** Built-ins carry Multica's own Chinese names; a custom status shows its workspace name. */
-const BUILT_IN: Record<string, [name: string, tone?: Tone]> = {
-  backlog: ['待规划'],
-  todo: ['待办'],
-  in_progress: ['进行中', 'warning'],
-  in_review: ['审核中', 'accent'],
-  blocked: ['已阻塞', 'danger'],
-  done: ['已完成', 'success'],
-  cancelled: ['已取消', 'danger']
-}
+/** Names come from the server's catalog; built-in keys keep their own tone, custom ones their category's. */
+const TONE: Record<string, Tone> = { in_progress: 'warning', in_review: 'accent', blocked: 'danger', done: 'success', cancelled: 'danger' }
 const BY_CATEGORY: Record<string, Tone> = { started: 'warning', done: 'success', closed: 'danger' }
 function look(key: string): { name: string; tone?: Tone } {
-  const b = BUILT_IN[key]
-  if (b) return { name: b[0], tone: b[1] }
-  const st = read(state)?.statuses.find((x) => x.key === key)
-  return { name: st?.name ?? key, tone: BY_CATEGORY[st?.category ?? ''] }
+  const st = read(state)?.statuses.find((x) => x.key === key) ?? BUILT_IN.find((x) => x.key === key)
+  return { name: st?.name ?? key, tone: TONE[key] ?? BY_CATEGORY[st?.category ?? ''] }
 }
 const BADGE: Record<string, Tone> = { '@你': 'accent', 通过: 'success', 需补充: 'warning' }
 const FILTERS: [field: string, name: string][] = [
@@ -426,6 +416,7 @@ function BatchBar({ s }: { s: State }) {
   if (read(confirming))
     return (
       <Callout tone="warning" title={`${ids.length} 项将${label}`}>
+        {what === 'comment' ? <Text size="sm">{`评论和在 Multica 里写的一样，可能让这 ${ids.length} 项的经办智能体各开始一次运行。`}</Text> : null}
         <Row gap="xs">
           <Button
             size="sm"
@@ -526,14 +517,23 @@ function DetailView({ s }: { s: State }) {
   return (
     <Stack gap="lg">
       <Row gap="xs" wrap>
-        {s.canOpenApp ? (
+        {/* With no known web address the links would point somewhere wrong: setting appUrl brings them back. */}
+        {d.webUrl && s.canOpenApp ? (
           <Button size="sm" variant="outline" icon="open-external" onPress={() => run(() => plugin.request('issue.openApp', { id: d.id }))}>
             应用打开
           </Button>
         ) : null}
-        <Button size="sm" variant="outline" icon="globe" onPress={() => run(() => host.call('shell.openExternal', { url: d.webUrl }))}>
-          网页打开
-        </Button>
+        {d.webUrl ? (
+          <Button size="sm" variant="outline" icon="globe" onPress={() => run(() => host.call('shell.openExternal', { url: d.webUrl }))}>
+            网页打开
+          </Button>
+        ) : null}
+        <Box grow />
+        {read(tab) === 'inbox' ? (
+          <Button size="sm" variant="ghost" onPress={() => run(() => plugin.request('inbox.unread', { id: d.id }).then(back))}>
+            标为未读
+          </Button>
+        ) : null}
       </Row>
       <Stack gap="xs">
         <Heading level={1}>{d.title}</Heading>

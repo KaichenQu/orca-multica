@@ -3,16 +3,16 @@
 /** A workspace status: built-in or custom, with its lifecycle category. */
 export type StatusInfo = { key: string; name: string; category: string; archived: boolean }
 
-/** The built-in statuses, for a server that predates the workspace catalog. */
+/** The built-in statuses with Multica's Chinese names, for a server that returns no catalog. */
 export const BUILT_IN: StatusInfo[] = [
-  ['backlog', 'unstarted'],
-  ['todo', 'unstarted'],
-  ['in_progress', 'started'],
-  ['in_review', 'started'],
-  ['blocked', 'started'],
-  ['done', 'done'],
-  ['cancelled', 'closed']
-].map(([key, category]) => ({ key, name: key, category, archived: false }))
+  ['backlog', '待规划', 'unstarted'],
+  ['todo', '待办', 'unstarted'],
+  ['in_progress', '进行中', 'started'],
+  ['in_review', '审核中', 'started'],
+  ['blocked', '已阻塞', 'started'],
+  ['done', '已完成', 'done'],
+  ['cancelled', '已取消', 'closed']
+].map(([key, name, category]) => ({ key, name, category, archived: false }))
 
 /** A result in brief (see `head` in multica.ts): an optional state label and up to three lines. */
 export type Head = { label: string; lines: string[] }
@@ -101,6 +101,7 @@ declare module 'orca' {
     /** One item or many: each id gets its own outcome. `assignee` is "type:id" or "" to clear. */
     'issues.update': { input: { ids: string[]; status?: string; assignee?: string }; output: Outcome[] }
     'issues.comment': { input: { ids: string[]; text: string }; output: Outcome[] }
+    'inbox.unread': { input: { id: string }; output: { ok: true } }
     'issue.openApp': { input: { id: string }; output: { ok: true } }
     /** Opening an inbox row reads its issue's notifications, as Multica's inbox does. */
     'inbox.read': { input: { id: string }; output: { ok: true } }

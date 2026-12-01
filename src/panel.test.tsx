@@ -115,7 +115,7 @@ describe('panel', () => {
 
   test('a row opens the detail; status, assignee and comment go to the worker', async () => {
     const ok = (input: { ids: string[] }): Outcome[] => input.ids.map((id) => ({ id, error: null }))
-    view = await mount(panel, { host: host({ 'issues.update': ok, 'issues.comment': ok, 'issue.openApp': () => ({ ok: true }), 'inbox.read': () => ({ ok: true }) }) })
+    view = await mount(panel, { host: host({ 'issues.update': ok, 'issues.comment': ok, 'issue.openApp': () => ({ ok: true }), 'inbox.read': () => ({ ok: true }), 'inbox.unread': () => ({ ok: true }) }) })
     await view.press(row('回调重试'))
     assert.deepEqual(sent.find((c) => c.name === 'issue.get')!.input, { id: 'hook' })
     assert.deepEqual(sent.find((c) => c.name === 'inbox.read')?.input, { id: 'hook' }, 'an unread row is read on opening')
@@ -152,6 +152,23 @@ describe('panel', () => {
     await view.press({ role: 'button', text: '‹' })
     assert.ok(view.find(row('支付改造')))
     assert.equal(view.find({ text: '‹' }), null, 'the back control leaves with the detail')
+    await view.press(row('回调重试'))
+    await view.press({ text: '标为未读' })
+    assert.deepEqual(sent.find((c) => c.name === 'inbox.unread')?.input, { id: 'hook' })
+    assert.ok(view.find(row('支付改造')), 'back to the inbox')
+  })
+
+  test('a detail with no known web address has no links; one from the issues tab has no mark unread', async () => {
+    view = await mount(panel, { host: host({ 'issue.get': () => ({ ...DETAIL, webUrl: '' }) }), persisted: { plugin: { openId: 'hook', tab: 'issues' } } })
+    await view.settled()
+    assert.ok(view.find({ text: 'ACME-12' }))
+    assert.deepEqual(['网页打开', '应用打开', '标为未读'].map((t) => view!.find({ text: t })), [null, null, null])
+  })
+
+  test("status names are the server's, built-in keys included", async () => {
+    const statuses = STATE.statuses.map((x) => (x.key === 'in_review' ? { ...x, name: 'In Review' } : x))
+    view = await mount(panel, { host: mockHost({ requests: { 'state.get': () => ({ ...STATE, statuses }), 'inbox.get': () => INBOX, 'issues.query': () => LISTING } }), ...onIssues })
+    assert.ok(tree().includes('"In Review 12"') && !tree().includes('审核中'))
   })
 
   test('issues tab: every workspace status with its own name and count; query by status, search, filter, grouping', async () => {
@@ -198,6 +215,11 @@ describe('panel', () => {
     assert.deepEqual(asked, { ids: ['i1', 'i3'], status: 'done' })
     assert.ok(tree().includes('完成 1，失败 1'))
     assert.ok(tree().includes('深色主题下表格分隔线对比度不足，需要换成主题自带的颜色：422 invalid status'))
+    await view.press({ text: '选中失败项' })
+    await view.select({ label: '操作' }, 'comment')
+    await view.type({ label: '批量评论' }, '请复查')
+    await view.press({ text: '下一步' })
+    assert.ok(tree().includes('可能让这 1 项的经办智能体各开始一次运行'), 'the confirmation says a comment can start runs')
   })
 
   test('the issue open before a reload comes back once connected, with no error while connecting', async () => {

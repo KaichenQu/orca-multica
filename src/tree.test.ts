@@ -1,5 +1,5 @@
 import { assert, describe, test } from 'orca/testing'
-import { digest, head, parseInbox, parseIssue, plain, type InboxEvent, type Issue } from './multica'
+import { digest, excerpt, head, parseInbox, parseIssue, plain, type InboxEvent, type Issue } from './multica'
 import { age, buildTree, inboxItems, issueItems, NO_LABEL, NO_PROJECT, shortName } from './tree'
 
 const meta = (id: string, parentId: string | null, projectId: string | null = 'p'): Issue => ({
@@ -185,12 +185,23 @@ describe('API parsing', () => {
     assert.equal(one('库存盘点与货架标签对齐（2026-11-30）'), '库存盘点与货架标签对齐（2026-11-30）')
     assert.equal(one('整理：梳理借阅流程整体 UI 并接入书目库…'), '整理：梳理借阅流程整体 UI 并接入书目库…', 'a generic two-character lead-in is no name')
     assert.equal(one('这是一段超过十六个字的标题前缀不算短名字：后面'), '这是一段超过十六个字的标题前缀不算短名字：后面')
+    assert.equal(one('feat(auth): add SSO'), 'feat(auth): add SSO', 'an ASCII colon splits nothing')
+    assert.equal(one('Checkout: retry failed webhooks'), 'Checkout: retry failed webhooks')
     const siblings = ['【Phase 2 · 门店与试点】【收银台、小票】 接入新的收银接口与小票模板', '【Phase 2 · 门店与试点】【门店上线】 按店试点与回滚预案']
     assert.deepEqual(
       siblings.map((t) => one(t, siblings)),
       ['收银台、小票', '门店上线']
     )
     assert.equal(one('【会员积分】退货接入', undefined, '会员积分'), '退货接入', 'same as the parent: the next part')
+  })
+
+  test('excerpt: an ordinary description shows its first prose paragraph, plain, three sentences at most', () => {
+    assert.deepEqual(excerpt('## Context\n\nThe **checkout** page times out. Retries help. See [log](https://x). More here.\n\nSecond paragraph.'), {
+      label: '',
+      lines: ['The checkout page times out.', 'Retries help.', 'See log.']
+    })
+    assert.deepEqual(excerpt('- a list\n- only\n\n| a | b |'), null)
+    assert.deepEqual(excerpt(''), null)
   })
 
   test('head: a state line and three numbered lines, highlights kept, nothing after', () => {

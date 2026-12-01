@@ -2,6 +2,8 @@
 import { createServer } from 'node:http'
 
 type Raw = Record<string, unknown>
+/** What a hand-written answer needs of the response. */
+export type Res = { writeHead(status: number, headers?: Record<string, string>): unknown; end(body?: string): unknown }
 export type Seen = { method: string; path: string; query: URLSearchParams; body: unknown; headers: Record<string, string> }
 
 export const TOKEN = 'mul_test'
@@ -75,7 +77,10 @@ export async function startServer(data: { issues?: Raw[]; inbox?: Raw[]; workspa
     /** Answer this status instead, for requests it matches. */
     fail: null as ((s: Seen) => number | undefined) | null,
     /** Answer after this many milliseconds. */
-    delay: null as ((s: Seen) => number) | null
+    delay: null as ((s: Seen) => number) | null,
+    /** Answer by hand, for requests it returns true for. */
+    raw: null as ((s: Seen, res: Res) => boolean) | null,
+    config: { daemon_setup_target: 'self_host', daemon_app_url: 'https://app.example.com/' } as Raw
   }
   const server = createServer(async (req, res) => {
     let text = ''
@@ -88,6 +93,7 @@ export async function startServer(data: { issues?: Raw[]; inbox?: Raw[]; workspa
       res.end(JSON.stringify(body))
     }
     await new Promise((r) => setTimeout(r, db.delay?.(s) ?? 0))
+    if (db.raw?.(s, res)) return
     const failed = db.fail?.(s)
     if (failed) return send(failed, { error: 'injected' })
     if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(401, { error: 'invalid token' })
@@ -101,7 +107,7 @@ export async function startServer(data: { issues?: Raw[]; inbox?: Raw[]; workspa
     if (url.pathname === '/api/labels') return send(200, { labels: [{ id: 'l1', name: 'bug' }] })
     if (url.pathname === '/api/projects') return send(200, { projects: [{ id: 'p1', title: 'Web' }], total: 1 })
     if (url.pathname === '/api/issue-statuses') return send(200, { statuses: STATUSES, total: STATUSES.length })
-    if (url.pathname === '/api/config') return send(200, { daemon_setup_target: 'self_host', daemon_app_url: 'https://app.example.com/' })
+    if (url.pathname === '/api/config') return send(200, db.config)
     if (url.pathname === '/api/inbox') return send(200, db.inbox)
     const read = /^\/api\/inbox\/([^/]+)\/read$/.exec(url.pathname)
     if (read && req.method === 'POST') {
@@ -111,6 +117,13 @@ export async function startServer(data: { issues?: Raw[]; inbox?: Raw[]; workspa
       const group = db.inbox.filter((n) => !n.read && (n === item || (item.issue_id && n.issue_id === item.issue_id)))
       for (const n of group) n.read = true
       return send(200, { ...item, count: group.length })
+    }
+    const unread = /^\/api\/inbox\/([^/]+)\/unread$/.exec(url.pathname)
+    if (unread && req.method === 'POST') {
+      const item = db.inbox.find((n) => n.id === decodeURIComponent(unread[1]))
+      if (!item) return send(404, { error: 'not found' })
+      item.read = false
+      return send(200, item)
     }
     if (url.pathname === '/api/issues/child-progress') {
       const parents = [...new Set(db.issues.map((i) => i.parent_issue_id).filter(Boolean))]

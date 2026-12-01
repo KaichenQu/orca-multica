@@ -114,12 +114,13 @@ export function issueItems(issues: Issue[], groupBy: GroupBy, project: (id: stri
 
 /**
  * A title's name parts, shortest first: the text in each leading 【】, then a lead-in of 4 to 16
- * characters before the first colon (shorter is a generic word such as 调研), then what is left.
+ * characters before the first full-width colon (shorter is a generic word such as 调研), then what is
+ * left. An ASCII colon splits nothing: "feat(auth): add SSO" stays whole.
  */
 export function segments(title: string): string[] {
   const out: string[] = []
   for (let t = title.trim(); t; ) {
-    const m = /^【([^】]+)】\s*([\s\S]*)$/.exec(t) ?? /^([^：:]{4,16})[：:]\s*([\s\S]*)$/.exec(t)
+    const m = /^【([^】]+)】\s*([\s\S]*)$/.exec(t) ?? /^([^：]{4,16})：\s*([\s\S]*)$/.exec(t)
     if (!m) return [...out, t]
     out.push(m[1].trim())
     t = m[2].trim()

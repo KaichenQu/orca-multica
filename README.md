@@ -2,7 +2,8 @@
 
 An [Orca](https://github.com/stablyai/orca) plugin for [Multica](https://multica.ai): your inbox as
 a tree (project → parent issue → sub-issues), issues by status (the workspace's own statuses, custom ones included) with search and filters, issue detail
-with comments, status and assignee changes, and batch changes. The UI text is Chinese.
+with comments, status and assignee changes, and batch changes. The UI text is Chinese. Not affiliated
+with Multica.
 
 ## Install
 
@@ -43,12 +44,19 @@ addresses excepted).
 
 ## Behaviour
 
-- Updates arrive over Multica's realtime channel (`/ws`, token auth); polling is the fallback.
-- The status bar shows the unread inbox count; pressing it refreshes.
-- Comments are ordinary comments, as if typed in Multica (they may start the assignee's agent);
-  status or assignee changes send `suppress_run`. Writes are never retried.
-- **应用打开** (macOS) opens the issue in the Multica desktop app through
-  `multica://open/issue?url=…`.
+- Opening an unread inbox row marks that issue's notifications read in Multica; **标为未读** on its
+  detail undoes it.
+- Comments are ordinary comments, as if typed in Multica, so they may start the assignee agent's run.
+  A batch comment asks first and says so.
+- A status or assignee change applies as soon as it is selected, with `suppress_run`. Writes are never
+  retried.
+- The server must use https; loopback addresses may use http. Redirects are refused, so the token
+  never follows one.
+- After a 401 or 403 the plugin stops polling until the token or server changes or 刷新 is pressed.
+- Updates arrive over Multica's realtime channel (`/ws`); polling is the fallback. The status bar shows
+  the unread count; pressing it refreshes.
+- Links to the web app need its address: from `appUrl`, else from the server's `/api/config`. Without
+  one, **网页打开** and **应用打开** are hidden. **应用打开** (macOS) uses `multica://open/issue?url=…`.
 
 ## Development
 

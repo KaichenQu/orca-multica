@@ -2,13 +2,15 @@
 // answers the panel, and keeps the status bar and notifications current.
 import { execFile } from 'node:child_process'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { api, digest, head, HttpError, isId, openLive, parseInbox, parseIssue, rows, safeServer, timing, type InboxEvent, type Issue, type Live, type Session, type SocketCtor } from './multica'
+import { api, digest, excerpt, head, HttpError, isId, openLive, parseInbox, parseIssue, rows, safeServer, timing, type InboxEvent, type Issue, type Live, type Session, type SocketCtor } from './multica'
 import { BUILT_IN, type Detail, type IssueQuery, type Listing, type Option, type Outcome, type State } from './protocol'
 import { buildTree, inboxItems, issueItems, NO_PROJECT } from './tree'
 
 const CLOUD_APP = 'https://multica.ai'
 const SNAPSHOT = 'inbox'
 const META_TTL_SEC = 300
+/** Parent levels fetched above an inbox issue. */
+const MAX_DEPTH = 10
 const LIVE_POLL_SEC = 600
 /** Realtime events batch for a second, and never wait longer than five in a busy workspace. */
 const SOON_SEC = 1
@@ -186,7 +188,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         assignee: [{ value: 'none', label: '未分配' }, ...people],
         label: labels.map((l) => ({ value: String(l.id), label: String(l.name) }))
       }
-      appUrl = (cfg.appUrl || conf.daemon_app_url || (conf.daemon_setup_target === 'cloud' ? CLOUD_APP : cfg.serverUrl)).replace(/\/+$/, '')
+      appUrl = (cfg.appUrl || conf.daemon_app_url || (conf.daemon_setup_target === 'cloud' ? CLOUD_APP : '')).replace(/\/+$/, '')
       slug = String(ws.slug || ws.id)
       session = s
       Object.assign(state, { conn: 'ok', message: '', user: String(me.name || me.email || ''), workspace: slug })
@@ -269,7 +271,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       const missing = (ids: (string | null | undefined)[]) => [...new Set(ids)].filter((id): id is string => isId(id) && !issues.has(id) && !gone.has(id))
       // The issues behind the notifications, any parent not yet known, a level per round.
       const pending = () => missing([...events!.map((e) => e.issueId), ...[...issues.values()].map((i) => i.parentId)])
-      for (let ids = pending(); ids.length; ids = pending()) {
+      // Bounded: a broken or hostile server cannot chain parents forever.
+      for (let ids = pending(), depth = 0; ids.length && depth < MAX_DEPTH; ids = pending(), depth++) {
         for (let i = 0; i < ids.length; i += 100) {
           const page = rows(await api(s, 'GET', '/api/issues', { query: { ids: ids.slice(i, i + 100).join(','), limit: 100 } }), 'issues')
           for (const r of page.map(parseIssue)) issues.set(r.id, r)
@@ -349,7 +352,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   /** Next poll counts from the last sync, so socket flaps cannot push it back. */
   function schedule() {
     clearTimeout(timer)
-    if (!token || stopped) return
+    // A refused token is not retried on a timer: a new token, server or a refresh tries again.
+    if (!token || stopped || state.conn === 'auth') return
     const every = (state.live ? Math.max(LIVE_POLL_SEC, cfg.pollSec) : cfg.pollSec) * timing.secondMs
     timer = setTimeout(() => void sync().then(schedule), Math.max(0, lastSync + every - Date.now()))
   }
@@ -448,12 +452,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       assignee: i.assignee,
       assigneeName: nameOf(i.assignee),
       updatedAt: i.updatedAt,
-      conclusion: head(typeof raw.description === 'string' ? raw.description : ''),
+      conclusion: head(String(raw.description ?? '')) ?? excerpt(String(raw.description ?? '')),
       children: buildTree(issueItems(rows(kids, 'issues').map(parseIssue), 'parent', project), progress).flatMap((sec) => sec.nodes),
       progress: progress.get(i.id) ?? null,
       news: newest ? { actor: newest.author, at: newest.at, ...digest(newest.content) } : null,
       comments,
-      webUrl: `${appUrl}/${slug}/issues/${i.identifier || i.id}`
+      webUrl: appUrl ? `${appUrl}/${slug}/issues/${i.identifier || i.id}` : ''
     }
     return detail
   })
@@ -489,8 +493,20 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }
     return { ok: true as const }
   })
+  orca.panels.handle('inbox.unread', async ({ id }) => {
+    const s = need()
+    checkId(id)
+    const mine = (events ?? []).filter((e) => e.issueId === id)
+    if (!mine.length || mine.some((e) => !e.read)) return { ok: true as const }
+    const newest = mine.reduce((a, b) => (b.at > a.at ? b : a))
+    await api(s, 'POST', `/api/inbox/${encodeURIComponent(newest.id)}/unread`)
+    newest.read = false
+    await syncInbox(false)
+    return { ok: true as const }
+  })
   orca.panels.handle('issue.openApp', async ({ id }) => {
     if (system.platform !== 'darwin') throw new Error('Multica 应用打开仅支持 macOS')
+    if (!appUrl) throw new Error('不知道 Multica 网页地址，请在设置里填写 appUrl')
     checkId(id)
     const ident = issues.get(id)?.identifier || parseIssue(await api(need(), 'GET', `/api/issues/${id}`)).identifier || id
     try {

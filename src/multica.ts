@@ -14,7 +14,10 @@ export class HttpError extends Error {
 }
 
 /** Tests shorten these. */
-export const timing = { retryMs: 1000, secondMs: 1000, reconnectMs: 2000 }
+export const timing = { retryMs: 1000, secondMs: 1000, reconnectMs: 2000, requestMs: 30_000 }
+
+/** The largest answer read; the inbox and a page of 100 issues are far below it. */
+export const MAX_BODY = 8 << 20
 
 /** The token travels only over https, or plain http to this machine. */
 export function safeServer(url: string): boolean {
@@ -41,7 +44,8 @@ export async function api<T = unknown>(s: Session, method: string, path: string,
     const retry = method === 'GET' && attempt === 0
     let res: Response
     try {
-      res = await fetch(url, { method, headers, body })
+      // A redirect is refused, not followed: it could carry the token to another origin or to http.
+      res = await fetch(url, { method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(timing.requestMs) })
     } catch (e) {
       if (retry) {
         await sleep(timing.retryMs)
@@ -53,7 +57,11 @@ export async function api<T = unknown>(s: Session, method: string, path: string,
       await sleep(Math.min(Number(res.headers.get('retry-after')) * 1000 || timing.retryMs, 10_000))
       continue
     }
-    const text = await res.text()
+    if ((res.status >= 300 && res.status < 400) || res.type === 'opaqueredirect') {
+      await res.body?.cancel()
+      throw new HttpError(res.status, `${res.status} 服务器要求跳转，已拒绝；请检查 Server URL`)
+    }
+    const text = await readCapped(res)
     if (!res.ok) {
       let msg = text.slice(0, 200)
       try {
@@ -66,6 +74,19 @@ export async function api<T = unknown>(s: Session, method: string, path: string,
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+async function readCapped(res: Response): Promise<string> {
+  const dec = new TextDecoder()
+  let text = ''
+  let size = 0
+  for await (const chunk of res.body ?? []) {
+    size += chunk.byteLength
+    // Leaving the loop by a throw cancels the stream.
+    if (size > MAX_BODY) throw new HttpError(res.status, `响应超过 ${MAX_BODY >> 20} MB，已中止`)
+    text += dec.decode(chunk, { stream: true })
+  }
+  return text + dec.decode()
+}
 
 /** A list answer, bare or wrapped as `{ [key]: [...] }`. */
 export function rows(data: unknown, key: string): Record<string, unknown>[] {
@@ -164,12 +185,21 @@ const inline = (s: string) =>
     .replace(/`/g, '')
     .replace(/\s+/g, ' ')
     .trim()
-const sentences = (s: string) => (s.match(/[^。！？!?]+[。！？!?]?/g) ?? []).map((x) => x.trim()).filter(Boolean).slice(0, 3)
+/** Up to three sentences; an ASCII period ends one only before a space or the end, so 1.2 stays whole. */
+const sentences = (s: string) => (s.match(/.+?(?:[。！？!?]+|\.(?=\s|$)|$)/g) ?? []).map((x) => x.trim()).filter(Boolean).slice(0, 3)
 
 /**
  * The head of a result block: an optional `==state==` line, then `1.` `2.` `3.` lines; or the older
  * shape, a first paragraph of state and/or a bold sentence, one sentence per line. Null otherwise.
  */
+/** A description with no result block: its first paragraph of prose, plain, three sentences at most. */
+export function excerpt(md: string): Head | null {
+  // Skips headings, tables, fences, html, images, lists and rules.
+  const para = md.split(/\n\s*\n/).find((p) => /^\s*(?:\*\*|[^\s#|`<!*+-])/.test(p))
+  const lines = sentences(plain(para ?? ''))
+  return lines.length ? { label: '', lines } : null
+}
+
 export function head(md: string): Head | null {
   const text = md.trim()
   const lead = /^==([^=\n]+)==[ \t]*\n?/.exec(text)
