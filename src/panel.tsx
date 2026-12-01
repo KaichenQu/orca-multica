@@ -30,24 +30,24 @@ import {
   Textarea,
   Toolbar,
   update,
+  env,
   type PanelContext,
   type Tone
 } from 'orca'
-import { BUILT_IN, type Detail, type Filters, type GroupBy, type Head, type Listing, type News, type Outcome, type Section, type State, type TreeNode } from './protocol'
+import { builtIns, setLocale, t } from './i18n'
+import type { Detail, Filters, GroupBy, Head, Listing, News, Outcome, Section, State, TreeNode } from './protocol'
 import { age, shortName } from './tree'
 
 /** Names come from the server's catalog; built-in keys keep their own tone, custom ones their category's. */
 const TONE: Record<string, Tone> = { in_progress: 'warning', in_review: 'accent', blocked: 'danger', done: 'success', cancelled: 'danger' }
 const BY_CATEGORY: Record<string, Tone> = { started: 'warning', done: 'success', closed: 'danger' }
 function look(key: string): { name: string; tone?: Tone } {
-  const st = read(state)?.statuses.find((x) => x.key === key) ?? BUILT_IN.find((x) => x.key === key)
+  const st = read(state)?.statuses.find((x) => x.key === key) ?? builtIns().find((x) => x.key === key)
   return { name: st?.name ?? key, tone: TONE[key] ?? BY_CATEGORY[st?.category ?? ''] }
 }
-const BADGE: Record<string, Tone> = { '@你': 'accent', 通过: 'success', 需补充: 'warning' }
-const FILTERS: [field: string, name: string][] = [
-  ['assignee', '经办人'],
-  ['label', '标签']
-]
+/** '@' is an unread mention; the others are the workspace's own `==verdict==` words. */
+const BADGE: Record<string, Tone> = { '@': 'accent', 通过: 'success', 需补充: 'warning' }
+const FILTERS = ['assignee', 'label'] as const
 
 export const state = atom<State | null>(null)
 export const inbox = atom<Listing | null>(null)
@@ -135,11 +135,13 @@ async function write(ids: string[], what: string): Promise<Outcome[] | undefined
       : plugin.request('issues.update', kind === 'status' ? { ids, status: value } : { ids, assignee: value })
   )
   const failed = out?.filter((o) => o.error) ?? []
-  if (failed.length) set(notice, { tone: 'danger', text: `${failed.length} 个失败：${failed[0].error}` })
+  if (failed.length) set(notice, { tone: 'danger', text: t.someFailed(failed.length, String(failed[0].error)) })
   return out
 }
 
 export function setup(ctx: PanelContext): void {
+  setLocale(env.locale)
+  void plugin.request('locale.set', { locale: env.locale }).catch(() => {}) // an older worker keeps its language
   ctx.subscriptions.push(
     plugin.on('state', (s) => {
       const was = read(state)?.conn
@@ -189,7 +191,7 @@ function NodeRow({ node, name, depth, now }: { node: TreeNode; name: string; dep
       <Row gap="xs" align="center">
         {depth ? <Box width={depth * 16} shrink={false} /> : null}
         {node.children.length ? (
-          <IconButton icon={shut ? 'expand' : 'collapse'} label={`${shut ? '展开' : '收起'} ${name}`} variant="ghost" size="xs" onPress={toggle} />
+          <IconButton icon={shut ? 'expand' : 'collapse'} label={(shut ? t.expand : t.collapse)(name)} variant="ghost" size="xs" onPress={toggle} />
         ) : (
           <Box width={24} shrink={false} />
         )}
@@ -216,7 +218,7 @@ function NodeRow({ node, name, depth, now }: { node: TreeNode; name: string; dep
                   {node.badge ? (
                     <Box shrink={false}>
                       <Text size="xs" weight="medium" tone={BADGE[node.badge] ?? 'neutral'} muted={!BADGE[node.badge]}>
-                        {node.badge}
+                        {node.badge === '@' ? t.mention : node.badge}
                       </Text>
                     </Box>
                   ) : null}
@@ -246,7 +248,7 @@ function NodeRow({ node, name, depth, now }: { node: TreeNode; name: string; dep
 }
 
 function Tree({ data, empty }: { data: Listing | null; empty: string }) {
-  if (!data) return <Skeleton lines={4} label="加载中" />
+  if (!data) return <Skeleton lines={4} label={t.loading} />
   const now = Date.now()
   return (
     <Stack gap="sm">
@@ -276,7 +278,7 @@ function Done({ of: [done, total] }: { of: [number, number] }) {
   return (
     <Box direction="row" gap="xs" align="center" shrink={false}>
       <Box width={32}>
-        <Progress label="子项进度" labelHidden value={Math.round((done / total) * 100)} />
+        <Progress label={t.childProgress} labelHidden value={Math.round((done / total) * 100)} />
       </Box>
       <Text muted size="xs">{`${done}/${total}`}</Text>
     </Box>
@@ -301,31 +303,31 @@ function InboxTab() {
   return (
     <Stack gap="sm">
       {data && !data.sections.length && !filtering ? null : (
-      <Toolbar label="收件箱筛选" gap="xs">
-        <Button size="sm" variant={v.unread ? 'solid' : 'ghost'} tooltip="只看未读" onPress={() => update(view, (x) => ({ ...x, unread: !x.unread }))}>
-          未读
+      <Toolbar label={t.inboxFilters} gap="xs">
+        <Button size="sm" variant={v.unread ? 'solid' : 'ghost'} tooltip={t.unreadOnly} onPress={() => update(view, (x) => ({ ...x, unread: !x.unread }))}>
+          {t.unread}
         </Button>
-        <Button size="sm" variant={v.mention ? 'solid' : 'ghost'} tooltip="只看提到我的" onPress={() => update(view, (x) => ({ ...x, mention: !x.mention }))}>
-          @我
+        <Button size="sm" variant={v.mention ? 'solid' : 'ghost'} tooltip={t.mentionsOnly} onPress={() => update(view, (x) => ({ ...x, mention: !x.mention }))}>
+          {t.atMe}
         </Button>
         <Select
-          label="项目"
+          label={t.project}
           labelHidden
           value={v.project || '*'}
-          options={[{ value: '*', label: '全部项目' }, ...projects.map((p) => ({ value: p, label: p }))]}
+          options={[{ value: '*', label: t.allProjects }, ...projects.map((p) => ({ value: p, label: p }))]}
           onChange={(p) => update(view, (x) => ({ ...x, project: p === '*' ? '' : p }))}
         />
         <Box grow />
         <IconButton
           icon={folded ? 'add' : 'remove'}
-          label={folded ? '全部展开' : '全部收起'}
+          label={folded ? t.expandAll : t.collapseAll}
           variant="ghost"
           size="sm"
           onPress={() => set(closed, folded ? [] : (data?.sections.flatMap((sec) => parents(sec.nodes)) ?? []))}
         />
       </Toolbar>
       )}
-      <Tree data={shown} empty={filtering ? '没有符合的' : '收件箱为空'} />
+      <Tree data={shown} empty={filtering ? t.noMatch : t.inboxEmpty} />
     </Stack>
   )
 }
@@ -339,7 +341,7 @@ function IssuesTab({ s }: { s: State }) {
   return (
     <Stack gap="sm">
       <Select
-        label="状态"
+        label={t.statusLabel}
         labelHidden
         value={read(status)}
         options={statuses.map((st) => ({ value: st.key, label: `${look(st.key).name} ${s.counts[st.key] ?? ''}`.trim() }))}
@@ -347,28 +349,29 @@ function IssuesTab({ s }: { s: State }) {
       />
       <Row gap="xs" align="center">
         <Box grow>
-          <Input label="搜索" labelHidden type="search" placeholder="标题或编号" defaultValue={read(text)} onChange={(v) => requery(() => set(text, v), 300)} />
+          <Input label={t.search} labelHidden type="search" placeholder={t.searchHint} defaultValue={read(text)} onChange={(v) => requery(() => set(text, v), 300)} />
         </Box>
         <Select
-          label="分组"
+          label={t.groupBy}
           labelHidden
           value={read(groupBy)}
           options={[
-            { value: 'parent', label: '父问题' },
-            { value: 'project', label: '项目' },
-            { value: 'label', label: '标签' }
+            { value: 'parent', label: t.byParent },
+            { value: 'project', label: t.byProject },
+            { value: 'label', label: t.byLabel }
           ]}
           onChange={(v) => requery(() => set(groupBy, v as GroupBy))}
         />
         <Button size="sm" variant={read(selecting) ? 'solid' : 'outline'} onPress={() => (set(selecting, !read(selecting)), set(picked, []), set(outcomes, null), set(confirming, false))}>
-          批量
+          {t.batch}
         </Button>
       </Row>
       <Row gap="sm" wrap>
-        {FILTERS.map(([field, name]) => {
+        {FILTERS.map((field) => {
+          const name = t[field]
           const chosen = f[field] ?? []
           return (
-            <Collapsible key={field} title={chosen.length ? `${name}（${chosen.length}）` : name}>
+            <Collapsible key={field} title={chosen.length ? t.chosen(name, chosen.length) : name}>
               <Box maxHeight={200} scroll="y">
                 {(s.options[field] ?? []).map((o) => (
                   <Checkbox
@@ -385,7 +388,7 @@ function IssuesTab({ s }: { s: State }) {
       </Row>
       {read(selecting) ? <BatchBar s={s} /> : null}
       {data && data.total > shown ? <Text muted size="xs">{`${shown} / ${data.total}`}</Text> : null}
-      <Tree data={data} empty="没有问题" />
+      <Tree data={data} empty={t.noIssues} />
     </Stack>
   )
 }
@@ -398,25 +401,25 @@ function titleOf(id: string): string {
 function BatchBar({ s }: { s: State }) {
   const ids = read(picked)
   const what = read(action)
-  const label = what === 'comment' ? '评论' : `设为「${look(what.slice(7)).name}」`
+  const label = what === 'comment' ? t.comment : t.setTo(look(what.slice(7)).name)
   const done = read(outcomes)
   if (done) {
     const failed = done.filter((o) => o.error)
     return (
-      <Callout tone={failed.length ? 'danger' : 'success'} title={`完成 ${done.length - failed.length}，失败 ${failed.length}`}>
+      <Callout tone={failed.length ? 'danger' : 'success'} title={t.results(done.length - failed.length, failed.length)}>
         {failed.map((o) => (
-          <Text key={o.id} size="xs">{`${titleOf(o.id)}：${o.error}`}</Text>
+          <Text key={o.id} size="xs">{t.failedItem(titleOf(o.id), String(o.error))}</Text>
         ))}
         <Button size="sm" variant="ghost" onPress={() => (set(outcomes, null), set(picked, failed.map((o) => o.id)))}>
-          {failed.length ? '选中失败项' : '继续'}
+          {failed.length ? t.selectFailed : t.continue}
         </Button>
       </Callout>
     )
   }
   if (read(confirming))
     return (
-      <Callout tone="warning" title={`${ids.length} 项将${label}`}>
-        {what === 'comment' ? <Text size="sm">{`评论和在 Multica 里写的一样，可能让这 ${ids.length} 项的经办智能体各开始一次运行。`}</Text> : null}
+      <Callout tone="warning" title={t.willDo(ids.length, label)}>
+        {what === 'comment' ? <Text size="sm">{t.commentRuns(ids.length)}</Text> : null}
         <Row gap="xs">
           <Button
             size="sm"
@@ -428,10 +431,10 @@ function BatchBar({ s }: { s: State }) {
               if (out) set(outcomes, out)
             }}
           >
-            {`确认（${ids.length}）`}
+            {t.confirm(ids.length)}
           </Button>
           <Button size="sm" variant="ghost" onPress={() => set(confirming, false)}>
-            取消
+            {t.cancel}
           </Button>
         </Row>
       </Callout>
@@ -439,19 +442,19 @@ function BatchBar({ s }: { s: State }) {
   return (
     <Stack gap="xs">
       <Row gap="xs" align="center">
-        <Text size="sm">{`${ids.length} 项`}</Text>
+        <Text size="sm">{t.picked(ids.length)}</Text>
         <Select
-          label="操作"
+          label={t.action}
           labelHidden
           value={what}
-          options={[...s.statuses.filter((st) => !st.archived).map((st) => ({ value: `status:${st.key}`, label: `设为${look(st.key).name}` })), { value: 'comment', label: '评论' }]}
+          options={[...s.statuses.filter((st) => !st.archived).map((st) => ({ value: `status:${st.key}`, label: t.setTo(look(st.key).name) })), { value: 'comment', label: t.comment }]}
           onChange={(v) => set(action, v)}
         />
         <Button size="sm" disabled={!ids.length || (what === 'comment' && !read(batchText).trim())} onPress={() => set(confirming, true)}>
-          下一步
+          {t.next}
         </Button>
       </Row>
-      {what === 'comment' ? <Textarea label="批量评论" labelHidden rows={2} value={read(batchText)} onChange={(v) => set(batchText, v)} /> : null}
+      {what === 'comment' ? <Textarea label={t.batchComment} labelHidden rows={2} value={read(batchText)} onChange={(v) => set(batchText, v)} /> : null}
     </Stack>
   )
 }
@@ -507,7 +510,7 @@ function Brief({ head }: { head: Head }) {
 
 function DetailView({ s }: { s: State }) {
   const d = read(detail)
-  if (!d) return <Skeleton lines={6} label="加载中" />
+  if (!d) return <Skeleton lines={6} label={t.loading} />
   const st = look(d.status)
   const news = read(openNews) ?? d.news
   const change = async (what: string) => {
@@ -520,18 +523,18 @@ function DetailView({ s }: { s: State }) {
         {/* With no known web address the links would point somewhere wrong: setting appUrl brings them back. */}
         {d.webUrl && s.canOpenApp ? (
           <Button size="sm" variant="outline" icon="open-external" onPress={() => run(() => plugin.request('issue.openApp', { id: d.id }))}>
-            应用打开
+            {t.openApp}
           </Button>
         ) : null}
         {d.webUrl ? (
           <Button size="sm" variant="outline" icon="globe" onPress={() => run(() => host.call('shell.openExternal', { url: d.webUrl }))}>
-            网页打开
+            {t.openWeb}
           </Button>
         ) : null}
         <Box grow />
         {read(tab) === 'inbox' ? (
           <Button size="sm" variant="ghost" onPress={() => run(() => plugin.request('inbox.unread', { id: d.id }).then(back))}>
-            标为未读
+            {t.markUnread}
           </Button>
         ) : null}
       </Row>
@@ -544,7 +547,7 @@ function DetailView({ s }: { s: State }) {
           </Text>
           <Mark status={d.status} />
           <Select
-            label="状态"
+            label={t.statusLabel}
             labelHidden
             value={d.status}
             options={[
@@ -555,7 +558,7 @@ function DetailView({ s }: { s: State }) {
             onChange={(v) => void change(`status:${v}`)}
           />
           <Select
-            label="经办人"
+            label={t.assignee}
             labelHidden
             value={d.assignee || 'none'}
             options={s.options.assignee ?? []}
@@ -577,21 +580,21 @@ function DetailView({ s }: { s: State }) {
       ) : null}
       {news?.lines.length ? (
         <Stack gap="sm">
-          <Text muted size="xs">{`${news.actor || '未知'} · ${age(news.at, Date.now())}前`}</Text>
+          <Text muted size="xs">{`${news.actor || t.unknown} · ${t.ago(age(news.at, Date.now()))}`}</Text>
           <Brief head={news} />
         </Stack>
       ) : null}
-      <Collapsible title={`评论 ${d.comments.length}`}>
+      <Collapsible title={t.comments(d.comments.length)}>
         <Stack gap="sm">
           {d.comments.map((c, i) => (
             <Stack key={`${c.at}-${i}`} gap="none">
-              <Text size="xs" muted>{`${c.author || '未知'} · ${age(c.at, Date.now())}前`}</Text>
+              <Text size="xs" muted>{`${c.author || t.unknown} · ${t.ago(age(c.at, Date.now()))}`}</Text>
               <Markdown content={c.content} />
             </Stack>
           ))}
         </Stack>
       </Collapsible>
-      <Textarea label="评论" labelHidden placeholder="评论" rows={2} value={read(comment)} onChange={(v) => set(comment, v)} />
+      <Textarea label={t.comment} labelHidden placeholder={t.comment} rows={2} value={read(comment)} onChange={(v) => set(comment, v)} />
       <Row>
         <Button
           size="sm"
@@ -601,7 +604,7 @@ function DetailView({ s }: { s: State }) {
             set(comment, '')
           }}
         >
-          发送
+          {t.send}
         </Button>
       </Row>
     </Stack>
@@ -620,25 +623,25 @@ function ConnectView({ s }: { s: State }) {
   }
   return (
     <Stack gap="sm">
-      <Heading level={2}>连接</Heading>
+      <Heading level={2}>{t.connect}</Heading>
       {s.conn === 'off' && s.message ? <Callout tone="warning">{s.message}</Callout> : null}
       <Input label="Server URL" defaultValue={s.serverUrl} onChange={(v) => update(form, (x) => ({ ...x, serverUrl: v }))} />
-      <Field label="工作区" description="留空：token 唯一的工作区">
-        <Input label="工作区" labelHidden placeholder="slug 或 ID" defaultValue={s.workspaceSetting} onChange={(v) => update(form, (x) => ({ ...x, workspace: v }))} />
+      <Field label={t.workspace} description={t.workspaceHint}>
+        <Input label={t.workspace} labelHidden placeholder={t.workspacePlaceholder} defaultValue={s.workspaceSetting} onChange={(v) => update(form, (x) => ({ ...x, workspace: v }))} />
       </Field>
-      <Input label="Token" type="password" placeholder={s.conn === 'off' ? 'mul_…' : '已保存；填写即替换'} value={f.token ?? ''} onChange={(v) => update(form, (x) => ({ ...x, token: v }))} />
+      <Input label="Token" type="password" placeholder={s.conn === 'off' ? 'mul_…' : t.tokenSaved} value={f.token ?? ''} onChange={(v) => update(form, (x) => ({ ...x, token: v }))} />
       <Row gap="xs">
         <Button tone="accent" disabled={read(busy) || (s.conn === 'off' && !f.token?.trim())} onPress={save}>
-          连接
+          {t.connect}
         </Button>
         {s.conn !== 'off' ? (
           <Button variant="ghost" onPress={() => set(settingsOpen, false)}>
-            返回
+            {t.back}
           </Button>
         ) : null}
         {s.conn !== 'off' ? (
           <Button variant="ghost" tone="danger" onPress={() => run(async () => set(state, await plugin.request('disconnect')))}>
-            断开
+            {t.disconnect}
           </Button>
         ) : null}
       </Row>
@@ -655,27 +658,27 @@ export default function Panel() {
         <Row gap="xs" align="center">
           {/* Orca's icon set has no left chevron, so the back control is a ghost button with the glyph. */}
           {s && read(openId) && !read(settingsOpen) && s.conn !== 'off' ? (
-            <Button size="sm" variant="ghost" tooltip="返回" onPress={back}>
+            <Button size="sm" variant="ghost" tooltip={t.back} onPress={back}>
               ‹
             </Button>
           ) : null}
-          <Heading>Multica Inbox</Heading>
+          <Heading>{t.title}</Heading>
         </Row>
         <Row gap="none">
-          <IconButton icon="refresh" label="刷新" variant="ghost" size="sm" disabled={!s || s.conn === 'off'} onPress={() => run(async () => set(state, await plugin.request('refresh')))} />
-          <IconButton icon="settings" label="连接设置" variant="ghost" size="sm" onPress={() => set(settingsOpen, !read(settingsOpen))} />
+          <IconButton icon="refresh" label={t.refresh} variant="ghost" size="sm" disabled={!s || s.conn === 'off'} onPress={() => run(async () => set(state, await plugin.request('refresh')))} />
+          <IconButton icon="settings" label={t.connection} variant="ghost" size="sm" onPress={() => set(settingsOpen, !read(settingsOpen))} />
         </Row>
       </Row>
       {n ? (
         <Callout tone={n.tone}>
           <Row justify="between" align="center">
             <Text size="sm">{n.text}</Text>
-            <IconButton icon="close" label="关闭" variant="ghost" size="xs" onPress={() => set(notice, null)} />
+            <IconButton icon="close" label={t.close} variant="ghost" size="xs" onPress={() => set(notice, null)} />
           </Row>
         </Callout>
       ) : null}
       {!s ? (
-        <Skeleton lines={4} label="加载中" />
+        <Skeleton lines={4} label={t.loading} />
       ) : read(settingsOpen) || s.conn === 'off' ? (
         <ConnectView s={s} />
       ) : read(openId) ? (
@@ -683,12 +686,12 @@ export default function Panel() {
       ) : (
         <Stack gap="sm">
           {s.conn === 'auth' || s.conn === 'error' ? (
-            <Callout tone="danger" title={s.conn === 'auth' ? 'token 无效' : '无法连接'}>
+            <Callout tone="danger" title={s.conn === 'auth' ? t.badToken : t.cannotConnect}>
               {s.message}
             </Callout>
           ) : null}
           <Tabs
-            label="视图"
+            label={t.views}
             value={read(tab)}
             onChange={(v) => {
               set(listing, null)
@@ -696,10 +699,10 @@ export default function Panel() {
               requery(() => set(tab, v))
             }}
           >
-            <Tab value="inbox" label={`收件箱 ${s.unread}`}>
+            <Tab value="inbox" label={t.inboxTab(s.unread)}>
               <InboxTab />
             </Tab>
-            <Tab value="issues" label="问题">
+            <Tab value="issues" label={t.issuesTab}>
               <IssuesTab s={s} />
             </Tab>
           </Tabs>

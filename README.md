@@ -2,8 +2,8 @@
 
 An [Orca](https://github.com/stablyai/orca) plugin for [Multica](https://multica.ai): your inbox as
 a tree (project → parent issue → sub-issues), issues by status (the workspace's own statuses, custom ones included) with search and filters, issue detail
-with comments, status and assignee changes, and batch changes. The UI text is Chinese. Not affiliated
-with Multica.
+with comments, status and assignee changes, and batch changes. The UI follows Orca's language:
+Simplified Chinese for a `zh` locale, English otherwise. Not affiliated with Multica.
 
 ## Install
 
@@ -25,7 +25,7 @@ orca plugin open local.multica-inbox --panel multica
 ## Connect
 
 1. In Multica create a personal access token (`mul_…`).
-2. Open the **Multica** panel, paste the token, press **连接**. With one workspace on
+2. Open the **Multica Inbox** panel, paste the token, press **Connect**. With one workspace on
    multica.ai nothing else is needed.
 
 The token is kept only in Orca's encrypted plugin secrets, together with the server it was entered for: after
@@ -44,7 +44,7 @@ addresses excepted).
 
 ## Behaviour
 
-- Opening an unread inbox row marks that issue's notifications read in Multica; **标为未读** on its
+- Opening an unread inbox row marks that issue's notifications read in Multica; **Mark unread** on its
   detail undoes it.
 - Comments are ordinary comments, as if typed in Multica, so they may start the assignee agent's run.
   A batch comment asks first and says so.
@@ -52,11 +52,12 @@ addresses excepted).
   retried.
 - The server must use https; loopback addresses may use http. Redirects are refused, so the token
   never follows one.
-- After a 401 or 403 the plugin stops polling until the token or server changes or 刷新 is pressed.
+- After a 401 or 403 the plugin stops polling until the token or server changes or **Refresh** is pressed.
 - Updates arrive over Multica's realtime channel (`/ws`); polling is the fallback. The status bar shows
   the unread count; pressing it refreshes.
 - Links to the web app need its address: from `appUrl`, else from the server's `/api/config`. Without
-  one, **网页打开** and **应用打开** are hidden. **应用打开** (macOS) uses `multica://open/issue?url=…`.
+  one, **Open in browser** and **Open in app** are hidden. **Open in app** (macOS) uses
+  `multica://open/issue?url=…`.
 
 ## Development
 

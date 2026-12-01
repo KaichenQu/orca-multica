@@ -3,11 +3,13 @@
 import { execFile } from 'node:child_process'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { api, digest, excerpt, head, HttpError, isId, openLive, parseInbox, parseIssue, rows, safeServer, timing, type InboxEvent, type Issue, type Live, type Session, type SocketCtor } from './multica'
-import { BUILT_IN, type Detail, type IssueQuery, type Listing, type Option, type Outcome, type State } from './protocol'
-import { buildTree, inboxItems, issueItems, NO_PROJECT } from './tree'
+import { builtIns, setLocale, t } from './i18n'
+import { type Detail, type IssueQuery, type Listing, type Option, type Outcome, type State } from './protocol'
+import { buildTree, inboxItems, issueItems } from './tree'
 
 const CLOUD_APP = 'https://multica.ai'
 const SNAPSHOT = 'inbox'
+const LOCALE = 'locale'
 const META_TTL_SEC = 300
 /** Parent levels fetched above an inbox issue. */
 const MAX_DEPTH = 10
@@ -39,7 +41,7 @@ const originOf = (url: string) => {
   }
 }
 const checkId = (id: unknown) => {
-  if (!isId(id)) throw new Error(`无效的问题 ID：${String(id).slice(0, 40)}`)
+  if (!isId(id)) throw new Error(t.badId(String(id).slice(0, 40)))
   return id
 }
 
@@ -63,6 +65,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }
   }
   let cfg = await readConfig()
+  // Orca tells panels its language, not workers: the panel passes it on, and it is kept for the
+  // status bar and notifications while no panel is open. English until then.
+  const saved = await orca.storage.get(LOCALE)
+  if (typeof saved === 'string') setLocale(saved)
+  let catalog = false
   let token = await orca.secrets.get('token')
   /** The server origin the token was entered for; it is sent nowhere else. */
   let tokenOrigin = await orca.secrets.get('tokenOrigin')
@@ -95,7 +102,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     workspaceSetting: cfg.workspace,
     live: false,
     unread: 0,
-    statuses: BUILT_IN,
+    statuses: builtIns(),
     counts: {},
     options: { assignee: [], label: [] },
     canOpenApp: system.platform === 'darwin'
@@ -104,7 +111,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   let inbox: Listing = snap?.listing ?? { sections: [], total: 0, error: null }
   state.unread = snap?.unread ?? 0
 
-  const project = (id: string | null) => (id && projects.get(id)) || NO_PROJECT
+  const project = (id: string | null) => (id && projects.get(id)) || t.noProject
   const nameOf = (actor: string) => names.get(actor) ?? ''
 
   const publish = () => {
@@ -112,9 +119,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const bad = state.conn === 'auth' || state.conn === 'error'
     void orca.host.call('statusBar.update', {
       id: 'inbox',
-      text: state.conn === 'off' ? 'Multica 未连接' : `收件箱 ${state.unread}`,
+      text: state.conn === 'off' ? t.barOff : t.barInbox(state.unread),
       tone: bad ? 'danger' : 'neutral',
-      tooltip: bad || state.conn === 'off' ? state.message || '刷新 Multica' : '刷新 Multica'
+      tooltip: (bad || state.conn === 'off' ? state.message : '') || t.refreshTip
     })
   }
   const teardown = () => {
@@ -136,7 +143,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     publish()
   }
   const need = () => {
-    if (!session) throw new Error(state.message || '未连接 Multica')
+    if (!session) throw new Error(state.message || t.notConnected)
     return session
   }
   const off = (message: string) => {
@@ -151,8 +158,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const g = gen
     known = null
     if (!token) return off('')
-    if (!safeServer(cfg.serverUrl)) return off('Server URL 须为 https（本机地址除外）')
-    if (originOf(cfg.serverUrl) !== tokenOrigin) return off('Server URL 已更换，请重新填写 token')
+    if (!safeServer(cfg.serverUrl)) return off(t.httpsOnly)
+    if (originOf(cfg.serverUrl) !== tokenOrigin) return off(t.serverChanged)
     Object.assign(state, { conn: 'connecting', message: '' })
     publish()
     try {
@@ -161,9 +168,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       const spaces = rows(await api(base, 'GET', '/api/workspaces'), 'workspaces')
       if (g !== gen) return false
       const want = cfg.workspace.toLowerCase()
-      const slugs = spaces.map((w) => String(w.slug)).join('、')
+      const slugs = spaces.map((w) => String(w.slug))
       const ws = want ? spaces.find((w) => String(w.id).toLowerCase() === want || String(w.slug).toLowerCase() === want) : spaces.length === 1 ? spaces[0] : undefined
-      if (!ws) throw new HttpError(400, want ? `找不到工作区 ${cfg.workspace}；可选：${slugs}` : `请填写工作区：${slugs}`)
+      if (!ws) throw new HttpError(400, want ? t.noWorkspace(cfg.workspace, slugs) : t.pickWorkspace(slugs))
       const s = { ...base, workspaceId: String(ws.id) }
       // Names, labels and projects only decorate the view: a failure leaves them empty.
       const list = (path: string, key: string, query?: Record<string, string>) =>
@@ -185,7 +192,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       for (const p of projs) projects.set(String(p.id), String(p.title || p.name))
       const people: Option[] = [...names].map(([value, label]) => ({ value, label }))
       state.options = {
-        assignee: [{ value: 'none', label: '未分配' }, ...people],
+        assignee: [{ value: 'none', label: t.unassigned }, ...people],
         label: labels.map((l) => ({ value: String(l.id), label: String(l.name) }))
       }
       appUrl = (cfg.appUrl || conf.daemon_app_url || (conf.daemon_setup_target === 'cloud' ? CLOUD_APP : '')).replace(/\/+$/, '')
@@ -219,9 +226,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const list = await api(s, 'GET', '/api/issue-statuses', { query: { include_archived: 'true' } })
       .then((d) => rows(d, 'statuses'))
       .catch(() => null)
+    catalog = !!list?.length
     state.statuses = list?.length
       ? list.map((r) => ({ key: String(r.key), name: String(r.name || r.key), category: String(r.category), archived: !!r.archived_at }))
-      : BUILT_IN
+      : builtIns()
   }
 
   function onLive(type: string, payload: Record<string, unknown>) {
@@ -287,7 +295,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         const fresh = unread.filter((i) => !known!.has(i.key))
         if (fresh.length)
           void orca.host.call('notifications.show', {
-            title: fresh.length > 1 ? `Multica 收件箱：${fresh.length} 个新问题` : 'Multica 收件箱',
+            title: t.notifyTitle(fresh.length),
             body: fresh.slice(0, 3).map((i) => i.title).join('\n')
           })
       }
@@ -393,7 +401,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   })
   orca.panels.handle('connect', async ({ serverUrl, workspace, token: next }) => {
     const url = serverUrl.trim().replace(/\/+$/, '')
-    if (!safeServer(url)) throw new Error('Server URL 须为 https（本机地址除外）')
+    if (!safeServer(url)) throw new Error(t.httpsOnly)
     cfg = { ...cfg, serverUrl: url, workspace: workspace.trim() }
     Object.assign(state, { serverUrl: cfg.serverUrl, workspaceSetting: cfg.workspace })
     if (next?.trim()) {
@@ -471,7 +479,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return each(ids, (s, id) => api(s, 'PUT', `/api/issues/${id}`, { body }))
   })
   orca.panels.handle('issues.comment', ({ ids, text }) => {
-    if (!text.trim()) throw new Error('评论为空')
+    if (!text.trim()) throw new Error(t.emptyComment)
     return each(ids, (s, id) => api(s, 'POST', `/api/issues/${id}/comments`, { body: { content: text.trim() } }))
   })
   orca.panels.handle('inbox.read', async ({ id }) => {
@@ -489,8 +497,18 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     } catch (e) {
       for (const x of mine) x.read = false
       await syncInbox(false)
-      throw new Error(`未能标为已读：${(e as Error).message}`)
+      throw new Error(t.readFailed((e as Error).message))
     }
+    return { ok: true as const }
+  })
+  orca.panels.handle('locale.set', async ({ locale }) => {
+    if (!setLocale(locale)) return { ok: true as const }
+    await orca.storage.set(LOCALE, locale)
+    if (!catalog) state.statuses = builtIns()
+    if (state.options.assignee[0]?.value === 'none') state.options.assignee[0].label = t.unassigned
+    publish()
+    // Section titles such as "no project" are worded by the worker.
+    if (session) await syncInbox(false)
     return { ok: true as const }
   })
   orca.panels.handle('inbox.unread', async ({ id }) => {
@@ -505,21 +523,21 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return { ok: true as const }
   })
   orca.panels.handle('issue.openApp', async ({ id }) => {
-    if (system.platform !== 'darwin') throw new Error('Multica 应用打开仅支持 macOS')
-    if (!appUrl) throw new Error('不知道 Multica 网页地址，请在设置里填写 appUrl')
+    if (system.platform !== 'darwin') throw new Error(t.macOnly)
+    if (!appUrl) throw new Error(t.noAppUrl)
     checkId(id)
     const ident = issues.get(id)?.identifier || parseIssue(await api(need(), 'GET', `/api/issues/${id}`)).identifier || id
     try {
       await system.open(`multica://open/issue?url=${encodeURIComponent(`${appUrl}/${slug}/issues/${ident}`)}`)
     } catch (e) {
-      throw new Error(`无法打开 Multica 应用：${(e as Error).message}`)
+      throw new Error(t.appFailed((e as Error).message))
     }
     return { ok: true as const }
   })
   orca.commands.register('multica-inbox.refresh', async () => {
     await sync()
     schedule()
-    return state.conn === 'ok' ? `Multica：收件箱 ${state.unread} 个未读` : `Multica：${state.message || '未连接'}`
+    return t.commandResult(state.conn === 'ok' ? state.unread : null, state.message)
   })
   // Only the changed key counts: the connect handler's own writes arrive here one at a time, and
   // reading every setting mid-way would revert the other one and restart over its connect.

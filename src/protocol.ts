@@ -3,16 +3,16 @@
 /** A workspace status: built-in or custom, with its lifecycle category. */
 export type StatusInfo = { key: string; name: string; category: string; archived: boolean }
 
-/** The built-in statuses with Multica's Chinese names, for a server that returns no catalog. */
-export const BUILT_IN: StatusInfo[] = [
-  ['backlog', '待规划', 'unstarted'],
-  ['todo', '待办', 'unstarted'],
-  ['in_progress', '进行中', 'started'],
-  ['in_review', '审核中', 'started'],
-  ['blocked', '已阻塞', 'started'],
-  ['done', '已完成', 'done'],
-  ['cancelled', '已取消', 'closed']
-].map(([key, name, category]) => ({ key, name, category, archived: false }))
+/** The built-in statuses and their categories; `builtIns()` in i18n.ts names them. */
+export const BUILT_IN = [
+  ['backlog', 'unstarted'],
+  ['todo', 'unstarted'],
+  ['in_progress', 'started'],
+  ['in_review', 'started'],
+  ['blocked', 'started'],
+  ['done', 'done'],
+  ['cancelled', 'closed']
+] as const
 
 /** A result in brief (see `head` in multica.ts): an optional state label and up to three lines. */
 export type Head = { label: string; lines: string[] }
@@ -31,7 +31,7 @@ export type TreeNode = {
   at: number
   /** The newest notification; null in status tabs and on dim ancestors. */
   news: News | null
-  /** Its action: '@你' for an unread mention, else a short `==verdict==`, else ''. */
+  /** Its action: '@' for an unread mention (the panel words it), else a short `==verdict==`, else ''. */
   badge: string
   /** Any of its notifications mentions the reader. */
   mention: boolean
@@ -102,6 +102,8 @@ declare module 'orca' {
     'issues.update': { input: { ids: string[]; status?: string; assignee?: string }; output: Outcome[] }
     'issues.comment': { input: { ids: string[]; text: string }; output: Outcome[] }
     'inbox.unread': { input: { id: string }; output: { ok: true } }
+    /** Orca's UI language, which only panels can read; the worker words its own text in it. */
+    'locale.set': { input: { locale: string }; output: { ok: true } }
     'issue.openApp': { input: { id: string }; output: { ok: true } }
     /** Opening an inbox row reads its issue's notifications, as Multica's inbox does. */
     'inbox.read': { input: { id: string }; output: { ok: true } }

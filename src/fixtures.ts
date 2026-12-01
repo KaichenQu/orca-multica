@@ -1,6 +1,6 @@
 // Made-up data for the panel tests and `orca plugin check`.
 import { digest, head } from './multica'
-import { BUILT_IN, type Detail, type Listing, type State } from './protocol'
+import type { Detail, Listing, State } from './protocol'
 import { buildTree, type Item } from './tree'
 
 const NOW = Date.now()
@@ -30,7 +30,17 @@ export const STATE: State = {
   workspaceSetting: 'acme',
   live: true,
   unread: 2,
-  statuses: [...BUILT_IN, { key: 'qa_check', name: '验收', category: 'started', archived: false }],
+  // As the server's catalog names them, plus a custom status.
+  statuses: [
+    ['backlog', 'Backlog', 'unstarted'],
+    ['todo', 'Todo', 'unstarted'],
+    ['in_progress', 'In Progress', 'started'],
+    ['in_review', 'In Review', 'started'],
+    ['qa_check', '验收', 'started'],
+    ['blocked', 'Blocked', 'started'],
+    ['done', 'Done', 'done'],
+    ['cancelled', 'Cancelled', 'closed']
+  ].map(([key, name, category]) => ({ key, name, category, archived: false })),
   counts: { backlog: 2, todo: 7, in_progress: 3, in_review: 12, blocked: 1, done: 40, cancelled: 0, qa_check: 4 },
   options: {
     assignee: [
@@ -59,7 +69,7 @@ export const INBOX: Listing = {
         at: ago(5),
         unread: true,
         mention: true,
-        badge: '@你',
+        badge: '@',
         news: news('Builder', 5, '重试已加退避', '上限 5 次', '失败转人工')
       }),
       item('refund', '退款接口：部分退款的金额校验与幂等键处理和支付保持一致', { parentId: 'epic', status: 'in_progress', at: ago(40), unread: true, badge: '需补充', news: news('Reviewer', 40, '缺少重复请求的用例。') }),
@@ -136,3 +146,45 @@ export const DETAIL: Detail = {
 
 /** The older result shape: state and a bold paragraph, and a comment with bullets. */
 export const DETAIL_OLD: Detail = { ...DETAIL, conclusion: head(DESCRIPTION_OLD), news: { actor: 'Alice', at: ago(90), ...digest(COMMENT_OLD) } }
+
+// English sample data for the catalog pictures (`listing*` scenarios): invented, like the rest.
+const DESCRIPTION_EN = `==Done==
+1. Failed payment callbacks now retry with exponential backoff and go to a person after five tries.
+2. Backoff starts at 30 seconds and doubles, so ==peak hours never overload the provider== and no order is lost.
+3. Please confirm on staging that on-call gets the alert with the order number.
+
+## Context
+
+Callbacks that failed were dropped, and missing orders only showed up at month-end reconciliation.`
+const COMMENT_EN = `1. Retry limit raised to five, starting at 30 seconds.
+2. The on-call alert now carries the ==order number==.
+3. Reconciliation report gained a retry count column.`
+export const INBOX_EN: Listing = {
+  sections: buildTree(
+    [
+      item('epic', 'Move payments to the new settlement service', { dim: true, at: 0, status: 'in_progress' }),
+      item('hook', 'Retry failed payment callbacks with backoff', { parentId: 'epic', status: 'in_review', at: ago(5), unread: true, mention: true, badge: '@' }),
+      item('refund', 'Partial refunds: check amounts and idempotency keys', { parentId: 'epic', status: 'in_progress', at: ago(40), unread: true, badge: 'Needs info' }),
+      item('report', 'Reconciliation report: add a retry count column', { parentId: 'epic', status: 'qa_check', at: ago(95) }),
+      item('doc', 'Reconciliation runbook: add dashboard links', { parentId: 'epic', status: 'done', at: ago(180) }),
+      item('theme', 'Dark theme: table dividers too faint', { groups: ['Design'], status: 'in_progress', at: ago(300), unread: true }),
+      item('icons', 'Replace the remaining PNG icons with SVG', { groups: ['Design'], status: 'backlog', at: ago(1440) }),
+      item('ci', 'Login test flakes on CI', { groups: ['No project'], status: 'blocked', at: ago(2 * 1440), unread: true, badge: 'Handoff' }),
+      item('cleanup', 'Remove discontinued products from the catalog', { groups: ['No project'], status: 'todo', at: ago(3 * 1440) })
+    ],
+    new Map([['epic', [2, 5]]])
+  ),
+  total: 8,
+  error: null
+}
+export const DETAIL_EN: Detail = {
+  ...DETAIL,
+  title: 'Retry failed payment callbacks with backoff',
+  conclusion: head(DESCRIPTION_EN),
+  children: buildTree([item('k1', 'Backoff settings', { status: 'done', groups: [''] }), item('k2', 'On-call alert', { status: 'in_progress', groups: [''] })]).flatMap((x) => x.nodes),
+  news: { actor: 'Builder', at: ago(5), ...digest(COMMENT_EN) },
+  comments: [
+    { author: 'Builder', at: ago(5), content: COMMENT_EN },
+    { author: 'Alice', at: ago(90), content: 'Three retries is too few at month-end, when the provider is slow anyway. Make it five, and put the order number in the alert.' }
+  ]
+}

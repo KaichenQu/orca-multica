@@ -33,7 +33,7 @@ const onIssues = { persisted: { plugin: { tab: 'issues' } } }
 describe('panel', () => {
   test('without a token the connect form is shown; it saves through the worker and clears the token field', async () => {
     let state = OFF
-    view = await mount(panel, { host: host({ 'state.get': () => state, connect: () => (state = STATE) }) })
+    view = await mount(panel, { locale: 'zh-CN', host: host({ 'state.get': () => state, connect: () => (state = STATE) }) })
     assert.ok(view.find({ text: '连接', type: 'Heading' }))
     await view.type({ label: '工作区' }, 'acme')
     await view.type({ label: 'Token' }, 'mul_fresh_paste')
@@ -45,7 +45,7 @@ describe('panel', () => {
   })
 
   test('inbox first: sections, nested one-line rows with short name, badge, progress, red mark or age', async () => {
-    view = await mount(panel, { host: host() })
+    view = await mount(panel, { locale: 'zh-CN', host: host() })
     assert.match(view.summary().join('\n'), /"收件箱 2" selected/)
     const t = tree()
     assert.ok(t.indexOf('"Web"') < t.indexOf('"未归项目"'))
@@ -70,7 +70,7 @@ describe('panel', () => {
   })
 
   test('collapsing a parent hides its children and stays collapsed through a refresh; one control folds all', async () => {
-    view = await mount(panel, { host: host() })
+    view = await mount(panel, { locale: 'zh-CN', host: host() })
     const dots = () => view!.findAll({ type: 'Text', text: '●' }).filter((x) => x.props.tone === 'danger').length
     // Red dots: one per unread row, plus the blocked row's status dot.
     assert.equal(dots(), 4, 'open: none on the dim parent')
@@ -87,7 +87,7 @@ describe('panel', () => {
   })
 
   test('inbox filters: unread, mentions, project; an ancestor stays while a descendant matches; choices persist', async () => {
-    view = await mount(panel, { host: host() })
+    view = await mount(panel, { locale: 'zh-CN', host: host() })
     const shown = () => ['支付改造', '回调重试', '退款接口', '对账手册', '登录测试', '库存盘点'].filter((n) => view!.find(row(n)))
     await view.press({ text: '未读' })
     assert.deepEqual(shown(), ['支付改造', '回调重试', '退款接口', '登录测试'])
@@ -100,7 +100,7 @@ describe('panel', () => {
   })
 
   test('opening a read inbox row or an issues-tab row reads nothing; a failed read shows a quiet notice', async () => {
-    view = await mount(panel, { host: host({ 'inbox.read': () => Promise.reject(new Error('未能标为已读：500')) }) })
+    view = await mount(panel, { locale: 'zh-CN', host: host({ 'inbox.read': () => Promise.reject(new Error('未能标为已读：500')) }) })
     await view.press(row('对账手册'))
     assert.equal(sent.filter((c) => c.name === 'inbox.read').length, 0)
     await view.press({ text: '‹' })
@@ -108,14 +108,14 @@ describe('panel', () => {
     await view.settled()
     assert.ok(tree().includes('未能标为已读：500'), 'a quiet notice')
     await view.unmount()
-    view = await mount(panel, { host: host(), ...onIssues })
+    view = await mount(panel, { locale: 'zh-CN', host: host(), ...onIssues })
     await view.press(row('对账接口'))
     assert.equal(sent.filter((c) => c.name === 'inbox.read').length, 0)
   })
 
   test('a row opens the detail; status, assignee and comment go to the worker', async () => {
     const ok = (input: { ids: string[] }): Outcome[] => input.ids.map((id) => ({ id, error: null }))
-    view = await mount(panel, { host: host({ 'issues.update': ok, 'issues.comment': ok, 'issue.openApp': () => ({ ok: true }), 'inbox.read': () => ({ ok: true }), 'inbox.unread': () => ({ ok: true }) }) })
+    view = await mount(panel, { locale: 'zh-CN', host: host({ 'issues.update': ok, 'issues.comment': ok, 'issue.openApp': () => ({ ok: true }), 'inbox.read': () => ({ ok: true }), 'inbox.unread': () => ({ ok: true }) }) })
     await view.press(row('回调重试'))
     assert.deepEqual(sent.find((c) => c.name === 'issue.get')!.input, { id: 'hook' })
     assert.deepEqual(sent.find((c) => c.name === 'inbox.read')?.input, { id: 'hook' }, 'an unread row is read on opening')
@@ -159,23 +159,33 @@ describe('panel', () => {
   })
 
   test('a detail with no known web address has no links; one from the issues tab has no mark unread', async () => {
-    view = await mount(panel, { host: host({ 'issue.get': () => ({ ...DETAIL, webUrl: '' }) }), persisted: { plugin: { openId: 'hook', tab: 'issues' } } })
+    view = await mount(panel, { locale: 'zh-CN', host: host({ 'issue.get': () => ({ ...DETAIL, webUrl: '' }) }), persisted: { plugin: { openId: 'hook', tab: 'issues' } } })
     await view.settled()
     assert.ok(view.find({ text: 'ACME-12' }))
     assert.deepEqual(['网页打开', '应用打开', '标为未读'].map((t) => view!.find({ text: t })), [null, null, null])
   })
 
   test("status names are the server's, built-in keys included", async () => {
-    const statuses = STATE.statuses.map((x) => (x.key === 'in_review' ? { ...x, name: 'In Review' } : x))
-    view = await mount(panel, { host: mockHost({ requests: { 'state.get': () => ({ ...STATE, statuses }), 'inbox.get': () => INBOX, 'issues.query': () => LISTING } }), ...onIssues })
-    assert.ok(tree().includes('"In Review 12"') && !tree().includes('审核中'))
+    const statuses = STATE.statuses.map((x) => (x.key === 'in_review' ? { ...x, name: 'Ready for review' } : x))
+    view = await mount(panel, { locale: 'zh-CN', host: mockHost({ requests: { 'state.get': () => ({ ...STATE, statuses }), 'inbox.get': () => INBOX, 'issues.query': () => LISTING } }), ...onIssues })
+    assert.ok(tree().includes('"Ready for review 12"') && !tree().includes('审核中'))
+  })
+
+  test("English follows Orca's language, and the worker is told it", async () => {
+    let told: unknown = null
+    view = await mount(panel, { host: host({ 'locale.set': (input) => ((told = input), { ok: true }), 'inbox.read': () => ({ ok: true }) }) })
+    assert.deepEqual(told, { locale: 'en' })
+    assert.ok(['"Inbox 2"', '"Issues"', '"Unread"', '"@you"'].every((x) => tree().includes(x)), 'English chrome')
+    await view.press(row('回调重试'))
+    assert.ok(tree().includes('"Mark unread"') && tree().includes(' min ago"'), 'detail chrome and ages')
+    assert.ok(!/[一-鿿]/.test(view.findAll({ type: 'Button' }).map((b) => b.text).join('')), 'no Chinese on a button')
   })
 
   test('issues tab: every workspace status with its own name and count; query by status, search, filter, grouping', async () => {
-    view = await mount(panel, { host: host(), ...onIssues })
+    view = await mount(panel, { locale: 'zh-CN', host: host(), ...onIssues })
     assert.ok(view.find(row('对账接口')), 'sub-issue nested under its parent')
     assert.ok(tree().includes('4 / 12'))
-    assert.ok(tree().includes('"验收 4"') && tree().includes('"审核中 12"'))
+    assert.ok(tree().includes('"验收 4"') && tree().includes('"In Review 12"'))
     await view.select({ label: '状态' }, 'qa_check')
     await view.toggle({ text: '经办人' })
     await view.toggle({ label: 'Builder' })
@@ -188,7 +198,7 @@ describe('panel', () => {
 
   test('batch: pick rows, confirm, per-issue outcome; a new query drops the selection', async () => {
     let asked: unknown = null
-    view = await mount(panel, {
+    view = await mount(panel, { locale: 'zh-CN', 
       host: host({
         'issues.update': (input) => {
           asked = input
@@ -209,7 +219,7 @@ describe('panel', () => {
     await view.toggle({ label: '深色主题下表格分隔线对比度不足，需要换成主题自带的颜色' })
     await view.select({ label: '操作' }, 'status:done')
     await view.press({ text: '下一步' })
-    assert.ok(tree().includes('2 项将设为「已完成」'))
+    assert.ok(tree().includes('2 项将设为「Done」'))
     assert.equal(asked, null, 'nothing is written before confirming')
     await view.press({ text: '确认（2）' })
     assert.deepEqual(asked, { ids: ['i1', 'i3'], status: 'done' })
@@ -224,7 +234,7 @@ describe('panel', () => {
 
   test('the issue open before a reload comes back once connected, with no error while connecting', async () => {
     let state: State = { ...STATE, conn: 'connecting' }
-    view = await mount(panel, { host: host({ 'state.get': () => state, 'issue.get': () => (state.conn === 'ok' ? DETAIL : Promise.reject(new Error('未连接 Multica'))) }), persisted: { plugin: { openId: 'hook' } } })
+    view = await mount(panel, { locale: 'zh-CN', host: host({ 'state.get': () => state, 'issue.get': () => (state.conn === 'ok' ? DETAIL : Promise.reject(new Error('未连接 Multica'))) }), persisted: { plugin: { openId: 'hook' } } })
     assert.ok(!tree().includes('未连接 Multica'))
     state = { ...STATE, conn: 'ok' }
     await view.post('state', state)
@@ -233,13 +243,13 @@ describe('panel', () => {
   })
 
   test('an empty inbox shows its empty state and no filter bar', async () => {
-    view = await mount(panel, { host: host({ 'inbox.get': () => ({ sections: [], total: 0, error: null }) }) })
+    view = await mount(panel, { locale: 'zh-CN', host: host({ 'inbox.get': () => ({ sections: [], total: 0, error: null }) }) })
     assert.ok(view.find({ type: 'EmptyState', label: '收件箱为空' }))
     assert.equal(view.find({ text: '未读', role: 'button' }), null)
   })
 
   test('a token the server rejects is named on top of the tabs', async () => {
-    view = await mount(panel, { host: host({ 'state.get': () => ({ ...STATE, conn: 'auth', message: '401 invalid token' }) }) })
+    view = await mount(panel, { locale: 'zh-CN', host: host({ 'state.get': () => ({ ...STATE, conn: 'auth', message: '401 invalid token' }) }) })
     assert.ok(tree().includes('token 无效'))
   })
 })

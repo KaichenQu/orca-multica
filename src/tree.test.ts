@@ -1,6 +1,7 @@
 import { assert, describe, test } from 'orca/testing'
 import { digest, excerpt, head, parseInbox, parseIssue, plain, type InboxEvent, type Issue } from './multica'
-import { age, buildTree, inboxItems, issueItems, NO_LABEL, NO_PROJECT, shortName } from './tree'
+import { t } from './i18n'
+import { age, buildTree, inboxItems, issueItems, shortName } from './tree'
 
 const meta = (id: string, parentId: string | null, projectId: string | null = 'p'): Issue => ({
   id,
@@ -30,7 +31,7 @@ const ev = (issueId: string | null, minute: number, read: boolean, id = `${issue
   ...over
 })
 const keys = (nodes: { key: string }[]) => nodes.map((n) => n.key)
-const projects = (id: string | null) => (id === 'p' ? 'Proj' : NO_PROJECT)
+const projects = (id: string | null) => (id === 'p' ? 'Proj' : t.noProject)
 const tree = (events: InboxEvent[], issues: Issue[]) =>
   buildTree(inboxItems(events, new Map(issues.map((i) => [i.id, i])), projects, (a) => (a === 'agent:a1' ? 'Bot' : '')))
 
@@ -63,7 +64,7 @@ describe('inbox tree', () => {
       sections.map((s) => [s.title, s.unreadCount, keys(s.nodes)]),
       [
         ['Proj', 1, ['epic', 'orphan']],
-        [NO_PROJECT, 0, ['loose']]
+        [t.noProject, 0, ['loose']]
       ]
     )
   })
@@ -72,7 +73,7 @@ describe('inbox tree', () => {
     const flat = ['x', 'y', 'z'].map((id) => meta(id, null))
     const s = tree([ev('x', 1, false), ev('y', 3, true), ev('z', 2, false), ev('lone', 9, true)], [...flat, meta('lone', null, null)])
     assert.deepEqual(keys(s[0].nodes), ['z', 'x', 'y'])
-    assert.equal(s[1].title, NO_PROJECT, 'a newer section without unread still sorts after one with unread')
+    assert.equal(s[1].title, t.noProject, 'a newer section without unread still sorts after one with unread')
   })
 
   test('deep chains nest level by level; a notification without an issue is its own root', () => {
@@ -81,7 +82,7 @@ describe('inbox tree', () => {
     const g = s.find((x) => x.title === 'Proj')!.nodes[0]
     assert.deepEqual([g.key, g.children[0].key, g.children[0].children[0].key], ['g', 'm', 'leaf'])
     assert.equal(g.unreadCount, 1)
-    const loose = s.find((x) => x.title === NO_PROJECT)!.nodes[0]
+    const loose = s.find((x) => x.title === t.noProject)!.nodes[0]
     assert.deepEqual([loose.key, loose.issueId, loose.title, loose.status], ['quota', null, 'event quota', 'in_review'])
   })
 
@@ -113,12 +114,12 @@ describe('status tab tree', () => {
       buildTree(issueItems(list, 'label', projects)).map((s) => [s.title, keys(s.nodes)]),
       [
         ['bug', ['p']],
-        [NO_LABEL, ['n']]
+        [t.noLabel, ['n']]
       ]
     )
     assert.deepEqual(
       buildTree(issueItems(list, 'project', projects)).map((s) => s.title),
-      ['Proj', NO_PROJECT]
+      ['Proj', t.noProject]
     )
   })
 })
@@ -168,7 +169,7 @@ describe('API parsing', () => {
   test('action badge: an unread mention, else a short verdict on the newest notification', () => {
     const badge = (...events: InboxEvent[]) => tree(events, [meta('x', null)])[0].nodes[0]
     const mention = { mention: true }
-    assert.deepEqual([badge(ev('x', 1, false, 'm', mention)).badge, badge(ev('x', 1, false, 'm', mention)).mention], ['@你', true])
+    assert.deepEqual([badge(ev('x', 1, false, 'm', mention)).badge, badge(ev('x', 1, false, 'm', mention)).mention], ['@', true], 'the panel words it')
     assert.equal(badge(ev('x', 1, true, 'r', { verdict: '通过' }), ev('x', 0, false, 'm', { ...mention, verdict: '转交' })).badge, '通过', 'a read mention gives way to the verdict')
     assert.equal(badge(ev('x', 1, true, 'r', { verdict: '通过' })).badge, '', 'a read row carries no badge')
     assert.equal(badge(ev('x', 1, false, 'v', { verdict: '通过' }), ev('x', 2, false, 'n')).badge, '', 'only the newest counts')
@@ -237,7 +238,7 @@ describe('API parsing', () => {
     const now = at(0) + 3 * 86_400_000
     assert.deepEqual(
       [now - 5_000, now - 180_000, now - 7_200_000, at(0)].map((t) => age(t, now)),
-      ['1 分钟', '3 分钟', '2 小时', '3 天']
+      ['1 min', '3 min', '2 h', '3 d']
     )
   })
 })

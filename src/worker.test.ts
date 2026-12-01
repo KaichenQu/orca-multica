@@ -3,7 +3,10 @@ import { issue, note, startServer, TOKEN, uid } from '../test/server'
 import { timing, type SocketCtor } from './multica'
 import type { Detail, Listing, Outcome, State } from './protocol'
 import * as main from './worker'
+import { setLocale } from './i18n'
 
+// The assertions read the Chinese wording; English is covered in i18n.test.ts.
+setLocale('zh-CN')
 timing.retryMs = 1
 timing.reconnectMs = 20
 main.system.Socket = undefined
@@ -78,7 +81,7 @@ describe('worker', () => {
     const s = await start({}, {}, false)
     assert.equal(s.conn, 'off')
     assert.equal(fake!.seen.length, 0)
-    assert.equal(bar().text, 'Multica 未连接')
+    assert.equal(bar().text, 'Multica Inbox 未连接')
     assert.deepEqual(worker!.refusals, [])
   })
 
@@ -163,13 +166,25 @@ describe('worker', () => {
     assert.equal((await state()).counts.qa_check, 2)
   })
 
+  test("the panel's language words the status bar and section titles, and is kept for the next start", async () => {
+    const a = issue(1, { project_id: null })
+    await start({ issues: [a], inbox: [note(a, 1)] })
+    try {
+      await worker!.request('locale.set', { locale: 'en-US' })
+      const titles = ((await worker!.request('inbox.get')) as Listing).sections.map((s) => s.title)
+      assert.deepEqual([bar().text, titles, worker!.host.data().storage.locale], ['Inbox 1', ['No project'], 'en-US'])
+    } finally {
+      setLocale('zh-CN')
+    }
+  })
+
   test('one notification per poll with new unread issues, never on the first sync, and it can be off', async () => {
     const list = [issue(1), issue(2), issue(3)]
     await start({ issues: list, inbox: [note(list[0], 1)] })
     assert.equal(calls('notifications.show').length, 0, 'first sync')
     fake!.inbox.push(note(list[1], 1), note(list[2], 1), note(list[0], 0))
     await worker!.command('multica-inbox.refresh')
-    assert.deepEqual(calls('notifications.show'), [{ title: 'Multica 收件箱：2 个新问题', body: 'Issue 2\nIssue 3' }])
+    assert.deepEqual(calls('notifications.show'), [{ title: 'Multica Inbox：2 个新问题', body: 'Issue 2\nIssue 3' }])
     await worker!.command('multica-inbox.refresh')
     assert.equal(calls('notifications.show').length, 1, 'the same unread set says nothing')
     await worker!.deactivate()
@@ -374,7 +389,7 @@ describe('worker', () => {
     const real = { ...main.system }
     Object.assign(main.system, { platform: 'darwin', open: async () => {} })
     try {
-      await assert.rejects(worker.request('issue.openApp', { id: uid(1) }), /appUrl/)
+      await assert.rejects(worker.request('issue.openApp', { id: uid(1) }), /Web address/)
     } finally {
       Object.assign(main.system, real)
     }

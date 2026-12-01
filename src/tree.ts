@@ -1,6 +1,7 @@
 // One tree builder for the inbox and the status tabs: nest by parent, roll up unread and
 // activity, split roots into sections, order "has unread, then newest" at every level.
 import type { GroupBy, Section, TreeNode } from './protocol'
+import { t } from './i18n'
 import type { InboxEvent, Issue } from './multica'
 
 export type Item = Omit<TreeNode, 'children' | 'unreadCount' | 'latest' | 'progress'> & {
@@ -8,9 +9,6 @@ export type Item = Omit<TreeNode, 'children' | 'unreadCount' | 'latest' | 'progr
   /** Section titles; only a root's count. */
   groups: string[]
 }
-
-export const NO_PROJECT = '未归项目'
-export const NO_LABEL = '无标签'
 
 const byActivity = (a: { unreadCount: number; latest: number }, b: typeof a) => Number(b.unreadCount > 0) - Number(a.unreadCount > 0) || b.latest - a.latest
 
@@ -81,7 +79,7 @@ export function inboxItems(events: InboxEvent[], issues: Map<string, Issue>, pro
       at: last.at,
       news: { actor: name(last.actor), at: last.at, ...last.brief },
       // A verdict already read does not help pick what to open next.
-      badge: !unread ? '' : last.mention && !last.read ? '@你' : last.verdict,
+      badge: !unread ? '' : last.mention && !last.read ? '@' : last.verdict,
       mention,
       parentId: meta?.parentId ?? null,
       groups: [project(meta?.projectId ?? last.projectId)]
@@ -108,7 +106,7 @@ export function issueItems(issues: Issue[], groupBy: GroupBy, project: (id: stri
     badge: '',
     mention: false,
     parentId: i.parentId,
-    groups: groupBy === 'project' ? [project(i.projectId)] : groupBy === 'label' ? (i.labels.length ? i.labels.map((l) => l.name) : [NO_LABEL]) : ['']
+    groups: groupBy === 'project' ? [project(i.projectId)] : groupBy === 'label' ? (i.labels.length ? i.labels.map((l) => l.name) : [t.noLabel]) : ['']
   }))
 }
 
@@ -119,11 +117,11 @@ export function issueItems(issues: Issue[], groupBy: GroupBy, project: (id: stri
  */
 export function segments(title: string): string[] {
   const out: string[] = []
-  for (let t = title.trim(); t; ) {
-    const m = /^【([^】]+)】\s*([\s\S]*)$/.exec(t) ?? /^([^：]{4,16})：\s*([\s\S]*)$/.exec(t)
-    if (!m) return [...out, t]
+  for (let rest = title.trim(); rest; ) {
+    const m = /^【([^】]+)】\s*([\s\S]*)$/.exec(rest) ?? /^([^：]{4,16})：\s*([\s\S]*)$/.exec(rest)
+    if (!m) return [...out, rest]
     out.push(m[1].trim())
-    t = m[2].trim()
+    rest = m[2].trim()
   }
   return out
 }
@@ -137,7 +135,7 @@ export function shortName(title: string, siblings: string[], parent: string): st
 
 export function age(at: number, now: number): string {
   const m = Math.max(1, Math.floor((now - at) / 60_000))
-  if (m < 60) return `${m} 分钟`
+  if (m < 60) return t.minutes(m)
   const h = Math.floor(m / 60)
-  return h < 24 ? `${h} 小时` : `${Math.floor(h / 24)} 天`
+  return h < 24 ? t.hours(h) : t.days(Math.floor(h / 24))
 }

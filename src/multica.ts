@@ -1,5 +1,6 @@
 // Multica over HTTP and its realtime socket. Shapes follow the server's handlers
 // (server/internal/handler/{issue,inbox,comment}.go, server/internal/realtime/hub.go).
+import { t } from './i18n'
 
 export type Session = { server: string; token: string; workspaceId?: string }
 type Query = Record<string, string | number | boolean | undefined>
@@ -51,7 +52,7 @@ export async function api<T = unknown>(s: Session, method: string, path: string,
         await sleep(timing.retryMs)
         continue
       }
-      throw new HttpError(0, `无法连接 ${url.host}：${(e as Error).message}`)
+      throw new HttpError(0, t.cannotReach(url.host, (e as Error).message))
     }
     if (retry && (res.status === 429 || res.status >= 500)) {
       await sleep(Math.min(Number(res.headers.get('retry-after')) * 1000 || timing.retryMs, 10_000))
@@ -59,7 +60,7 @@ export async function api<T = unknown>(s: Session, method: string, path: string,
     }
     if ((res.status >= 300 && res.status < 400) || res.type === 'opaqueredirect') {
       await res.body?.cancel()
-      throw new HttpError(res.status, `${res.status} 服务器要求跳转，已拒绝；请检查 Server URL`)
+      throw new HttpError(res.status, t.redirected(res.status))
     }
     const text = await readCapped(res)
     if (!res.ok) {
@@ -82,7 +83,7 @@ async function readCapped(res: Response): Promise<string> {
   for await (const chunk of res.body ?? []) {
     size += chunk.byteLength
     // Leaving the loop by a throw cancels the stream.
-    if (size > MAX_BODY) throw new HttpError(res.status, `响应超过 ${MAX_BODY >> 20} MB，已中止`)
+    if (size > MAX_BODY) throw new HttpError(res.status, t.tooLarge(MAX_BODY >> 20))
     text += dec.decode(chunk, { stream: true })
   }
   return text + dec.decode()
@@ -91,7 +92,7 @@ async function readCapped(res: Response): Promise<string> {
 /** A list answer, bare or wrapped as `{ [key]: [...] }`. */
 export function rows(data: unknown, key: string): Record<string, unknown>[] {
   const list = Array.isArray(data) ? data : (data as Record<string, unknown> | null)?.[key]
-  if (!Array.isArray(list)) throw new HttpError(200, `意外的响应：缺少 ${key}`)
+  if (!Array.isArray(list)) throw new HttpError(200, t.unexpected(key))
   return list.filter((r): r is Record<string, unknown> => !!r && typeof r === 'object')
 }
 
