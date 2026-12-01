@@ -2,14 +2,15 @@
   "manifestVersion": 2,
   "id": "multica-inbox",
   "name": "Multica Inbox",
-  "version": "0.1.0",
-  "description": "Your Multica inbox as a tree, plus status tabs, search, filters, issue detail, comments and batch changes. The UI is in Chinese. Not affiliated with Multica.",
+  "version": "0.1.1",
+  "description": "Your Multica inbox as a tree, plus status tabs, search, filters, issue detail, comments and batch changes. The UI is in English and Simplified Chinese, following Orca's language. Not affiliated with Multica.",
   "author": {
     "name": "KelsonQu"
   },
   "license": "MIT",
   "repository": "https://github.com/KaichenQu/orca-multica",
   "homepage": "https://github.com/KaichenQu/orca-multica",
+  "icon": "images/icon.png",
   "engines": {
     "orca": ">=1.4.259"
   },
@@ -29,15 +30,15 @@
     "commands": [
       {
         "id": "multica-inbox.refresh",
-        "title": "Multica: 刷新"
+        "title": "Multica Inbox: Refresh"
       }
     ],
     "statusBarItems": [
       {
         "id": "inbox",
-        "text": "Multica",
+        "text": "Multica Inbox",
         "icon": "star",
-        "tooltip": "刷新 Multica",
+        "tooltip": "Refresh Multica Inbox",
         "command": "multica-inbox.refresh"
       }
     ],
@@ -45,28 +46,28 @@
       {
         "key": "serverUrl",
         "title": "Server URL",
-        "description": "自建服务器填自己的地址",
+        "description": "A self-hosted server's address; keep the default for multica.ai",
         "type": "string",
         "default": "https://api.multica.ai"
       },
       {
         "key": "workspace",
-        "title": "工作区",
-        "description": "slug 或 ID；留空：token 唯一的工作区",
+        "title": "Workspace",
+        "description": "Slug or ID; empty: the token's only workspace",
         "type": "string",
         "default": ""
       },
       {
         "key": "appUrl",
-        "title": "网页地址",
-        "description": "网页链接用；留空：从服务器读取，读不到就不显示链接",
+        "title": "Web address",
+        "description": "For links; empty: read from the server, and no links when it reports none",
         "type": "string",
         "default": ""
       },
       {
         "key": "pollIntervalSec",
-        "title": "轮询间隔（秒）",
-        "description": "实时通道断开时使用；连上时 600 秒",
+        "title": "Poll interval (seconds)",
+        "description": "Used while the realtime channel is down; 600 while it is up",
         "type": "integer",
         "default": 60,
         "minimum": 20,
@@ -74,7 +75,7 @@
       },
       {
         "key": "notifyInbox",
-        "title": "收件箱通知",
+        "title": "Inbox notifications",
         "type": "boolean",
         "default": true
       }
@@ -92,6 +93,30 @@
     },
     {
       "kind": "notifications:show"
+    }
+  ],
+  "cover": {
+    "path": "images/cover.png",
+    "alt": "The Multica Inbox panel: an inbox tree grouped by project, with parent issues, sub-issue progress, unread marks and action badges"
+  },
+  "screenshots": [
+    {
+      "path": "images/inbox-light.png",
+      "alt": "The inbox tree in the light theme",
+      "caption": "Inbox as a tree",
+      "theme": "light"
+    },
+    {
+      "path": "images/detail-dark.png",
+      "alt": "An issue detail: a three-line result with a highlighted phrase, sub-issue progress and the newest comment",
+      "caption": "Issue detail",
+      "theme": "dark"
+    },
+    {
+      "path": "images/detail-light.png",
+      "alt": "An issue detail in the light theme: a three-line result with a highlighted phrase, sub-issue progress and the newest comment",
+      "caption": "Issue detail",
+      "theme": "light"
     }
   ]
 }

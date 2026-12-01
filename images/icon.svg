@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Multica Inbox: an inbox tray holding a small tree. Original mark; the PNG beside it is rendered from this file. -->
+  <rect width="256" height="256" fill="#3f3cbb"/>
+  <g fill="none" stroke="#fff" stroke-width="13" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M100 66 V122 M100 90 H134 M100 122 H134"/>
+    <path d="M52 150 V198 Q52 208 62 208 H194 Q204 208 204 198 V150 H164 L154 170 H102 L92 150 Z"/>
+  </g>
+  <g fill="#fff">
+    <circle cx="100" cy="56" r="15"/>
+    <circle cx="146" cy="90" r="13"/>
+    <circle cx="146" cy="122" r="13"/>
+  </g>
+</svg>
