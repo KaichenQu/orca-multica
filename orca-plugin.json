@@ -3,11 +3,13 @@
   "id": "multica-inbox",
   "name": "Multica",
   "version": "0.1.0",
-  "description": "Your Multica inbox as a tree, plus status tabs, search, filters, issue detail, comments and batch changes.",
+  "description": "Your Multica inbox as a tree, plus status tabs, search, filters, issue detail, comments and batch changes. The UI is in Chinese. Not affiliated with Multica.",
   "author": {
     "name": "KelsonQu"
   },
   "license": "MIT",
+  "repository": "https://github.com/KaichenQu/orca-multica",
+  "homepage": "https://github.com/KaichenQu/orca-multica",
   "engines": {
     "orca": ">=1.4.259"
   },
@@ -57,7 +59,7 @@
       {
         "key": "appUrl",
         "title": "网页地址",
-        "description": "链接用；留空：从服务器读取",
+        "description": "网页链接用；留空：从服务器读取，读不到就不显示链接",
         "type": "string",
         "default": ""
       },

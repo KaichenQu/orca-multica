@@ -1,2 +1,4 @@
 node_modules/
 .orca/
+.claude/
+.ruff_cache/
