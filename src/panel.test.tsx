@@ -1,7 +1,7 @@
 import { afterEach, assert, describe, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import { DETAIL, INBOX, LISTING, OFF, STATE } from './fixtures'
 import * as panel from './panel'
-import type { IssueQuery, Outcome } from './protocol'
+import type { IssueQuery, Outcome, State } from './protocol'
 
 let view: TestPanel | null = null
 afterEach(async () => {
@@ -103,7 +103,7 @@ describe('panel', () => {
     view = await mount(panel, { host: host({ 'inbox.read': () => Promise.reject(new Error('未能标为已读：500')) }) })
     await view.press(row('对账手册'))
     assert.equal(sent.filter((c) => c.name === 'inbox.read').length, 0)
-    await view.press({ text: '返回' })
+    await view.press({ text: '‹' })
     await view.press(row('退款接口'))
     await view.settled()
     assert.ok(tree().includes('未能标为已读：500'), 'a quiet notice')
@@ -144,8 +144,10 @@ describe('panel', () => {
     )
     await view.press({ text: '网页打开' })
     assert.deepEqual(view.refusals, [])
-    await view.press({ text: '返回' })
+    assert.equal(view.find({ text: '返回' }), null, 'no text back button')
+    await view.press({ role: 'button', text: '‹' })
     assert.ok(view.find(row('支付改造')))
+    assert.equal(view.find({ text: '‹' }), null, 'the back control leaves with the detail')
   })
 
   test('issues tab: every workspace status with its own name and count; query by status, search, filter, grouping', async () => {
@@ -192,6 +194,16 @@ describe('panel', () => {
     assert.deepEqual(asked, { ids: ['i1', 'i3'], status: 'done' })
     assert.ok(tree().includes('完成 1，失败 1'))
     assert.ok(tree().includes('深色主题下表格分隔线对比度不足，需要换成主题自带的颜色：422 invalid status'))
+  })
+
+  test('the issue open before a reload comes back once connected, with no error while connecting', async () => {
+    let state: State = { ...STATE, conn: 'connecting' }
+    view = await mount(panel, { host: host({ 'state.get': () => state, 'issue.get': () => (state.conn === 'ok' ? DETAIL : Promise.reject(new Error('未连接 Multica'))) }), persisted: { plugin: { openId: 'hook' } } })
+    assert.ok(!tree().includes('未连接 Multica'))
+    state = { ...STATE, conn: 'ok' }
+    await view.post('state', state)
+    await view.settled()
+    assert.ok(tree().includes('ACME-12'))
   })
 
   test('an empty inbox shows its empty state and no filter bar', async () => {

@@ -154,7 +154,10 @@ export function setup(ctx: PanelContext): void {
     plugin.on('state', (s) => {
       const was = read(state)?.conn
       set(state, s)
-      if (s.conn === 'ok' && was !== 'ok') void loadTab()
+      if (s.conn === 'ok' && was !== 'ok') {
+        void loadTab()
+        void reloadDetail()
+      }
     }),
     plugin.on('inbox', (l) => set(inbox, l)),
     plugin.on('stale', () => {
@@ -166,9 +169,10 @@ export function setup(ctx: PanelContext): void {
     set(state, s)
     if (s.conn === 'off') set(settingsOpen, true)
     void loadTab()
+    // The issue open before a reload comes back once the worker is connected.
+    if (s.conn === 'ok') void reloadDetail()
   })
   void plugin.request('inbox.get').then((l) => set(inbox, l))
-  void reloadDetail()
 }
 
 /** Not started is hollow, so the shape tells it apart where tones are close. */
@@ -461,18 +465,11 @@ function BatchBar({ s }: { s: State }) {
   )
 }
 
+const back = () => (set(openId, null), set(detail, null))
+
 function DetailView({ s }: { s: State }) {
   const d = read(detail)
-  const back = () => (set(openId, null), set(detail, null))
-  if (!d)
-    return (
-      <Stack gap="sm">
-        <Button size="sm" variant="ghost" onPress={back}>
-          返回
-        </Button>
-        <Skeleton lines={6} label="加载中" />
-      </Stack>
-    )
+  if (!d) return <Skeleton lines={6} label="加载中" />
   const st = look(d.status)
   const news = read(openNews) ?? d.news
   const label = (text: string) => (
@@ -487,9 +484,6 @@ function DetailView({ s }: { s: State }) {
   return (
     <Stack gap="sm">
       <Row gap="xs" wrap>
-        <Button size="sm" variant="ghost" onPress={back}>
-          返回
-        </Button>
         {s.canOpenApp ? (
           <Button size="sm" variant="outline" icon="open-external" onPress={() => run(() => plugin.request('issue.openApp', { id: d.id }))}>
             应用打开
@@ -631,7 +625,15 @@ export default function Panel() {
   return (
     <Stack gap="sm">
       <Row justify="between" align="center">
-        <Heading>Multica</Heading>
+        <Row gap="xs" align="center">
+          {/* Orca's icon set has no left chevron, so the back control is a ghost button with the glyph. */}
+          {s && read(openId) && !read(settingsOpen) && s.conn !== 'off' ? (
+            <Button size="sm" variant="ghost" tooltip="返回" onPress={back}>
+              ‹
+            </Button>
+          ) : null}
+          <Heading>Multica</Heading>
+        </Row>
         <Row gap="none">
           <IconButton icon="refresh" label="刷新" variant="ghost" size="sm" disabled={!s || s.conn === 'off'} onPress={() => run(async () => set(state, await plugin.request('refresh')))} />
           <IconButton icon="settings" label="连接设置" variant="ghost" size="sm" onPress={() => set(settingsOpen, !read(settingsOpen))} />
