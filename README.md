@@ -45,8 +45,8 @@ addresses excepted).
 
 - Updates arrive over Multica's realtime channel (`/ws`, token auth); polling is the fallback.
 - The status bar shows the unread inbox count; pressing it refreshes.
-- Comments are posted as `/note` and status or assignee changes send `suppress_run`, so the
-  plugin never starts an agent run. Writes are never retried.
+- Comments are ordinary comments, as if typed in Multica (they may start the assignee's agent);
+  status or assignee changes send `suppress_run`. Writes are never retried.
 - **应用打开** (macOS) opens the issue in the Multica desktop app through
   `multica://open/issue?url=…`.
 

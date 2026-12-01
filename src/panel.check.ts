@@ -1,6 +1,6 @@
 // Scenarios `orca plugin check` renders; the requests stand in for the worker.
 import { defineCheck } from 'orca/testing'
-import { DETAIL, INBOX, LISTING, OFF, STATE } from './fixtures'
+import { DETAIL, DETAIL_OLD, INBOX, LISTING, OFF, STATE } from './fixtures'
 
 const EMPTY = { sections: [], total: 0, error: null }
 
@@ -20,5 +20,6 @@ export default defineCheck({
   authError: { requests: worker({ ...STATE, conn: 'auth', message: '401 invalid token' }) },
   unreadOnly: { requests: worker(), persisted: { plugin: { inboxView: { unread: true, mention: false, project: '' } } } },
   detail: { requests: worker(), persisted: { plugin: { openId: 'hook' } } },
+  detailOld: { requests: { ...worker(), 'issue.get': DETAIL_OLD }, persisted: { plugin: { openId: 'hook' } } },
   empty: { requests: { ...worker({ ...STATE, unread: 0 }), 'inbox.get': EMPTY } }
 })

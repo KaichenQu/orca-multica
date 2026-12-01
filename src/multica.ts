@@ -115,8 +115,8 @@ export type InboxEvent = {
   read: boolean
   at: number
   actor: string
-  /** The body as digest lines (see `digest`). */
-  lines: string[]
+  /** The body in brief (see `digest`). */
+  brief: Head
   /** A leading `==label==` verdict of four characters or fewer, else ''. */
   verdict: string
   mention: boolean
@@ -136,7 +136,7 @@ export function parseInbox(data: unknown): InboxEvent[] {
       read: r.read === true,
       at: time(r.created_at),
       actor: `${str(r.actor_type)}:${str(r.actor_id)}`,
-      lines: digest(str(r.body)),
+      brief: digest(str(r.body)),
       verdict: /^\s*==([^=\n]{1,4})==/.exec(str(r.body))?.[1].trim() ?? '',
       mention: r.type === 'mentioned',
       status: str(r.issue_status),
@@ -154,31 +154,56 @@ export function plain(md: string): string {
     .slice(0, 200)
 }
 
+/** A result in brief: an optional state label and up to three lines that may carry `==mark==` and `**bold**`. */
+export type Head = { label: string; lines: string[] }
+
+/** Inline markdown down to what a brief line renders: links to their text, no code ticks. */
+const inline = (s: string) =>
+  s
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/`/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+const sentences = (s: string) => (s.match(/[^。！？!?]+[。！？!?]?/g) ?? []).map((x) => x.trim()).filter(Boolean).slice(0, 3)
+
 /**
- * A comment or notification in a few lines: a conclusion of 25 characters or fewer followed only by
- * up to three bullets gives those; anything else its first sentence, cut at 40 characters.
+ * The head of a result block: an optional `==state==` line, then `1.` `2.` `3.` lines; or the older
+ * shape, a first paragraph of state and/or a bold sentence, one sentence per line. Null otherwise.
  */
-export function digest(md: string): string[] {
+export function head(md: string): Head | null {
+  const text = md.trim()
+  const lead = /^==([^=\n]+)==[ \t]*\n?/.exec(text)
+  const label = lead?.[1].trim() ?? ''
+  const rest = lead ? text.slice(lead[0].length).trim() : text
+  const numbered: string[] = []
+  for (const line of rest.split('\n')) {
+    if (numbered.length === 3 || !new RegExp(`^${numbered.length + 1}[.、)]\\s*\\S`).test(line.trim())) break
+    numbered.push(inline(line))
+  }
+  if (numbered.length) return { label, lines: numbered }
+  const para = inline(rest.split(/\n\s*\n/)[0])
+  const bold = /^\*\*(.+?)\*\*/.exec(para)
+  if (!lead && !bold) return null
+  // A bold run over the whole paragraph is the old shape's sentence, not an emphasis worth keeping.
+  const body = bold?.[0] === para ? bold[1] : para
+  return { label, lines: sentences(body).map((l) => (l.split('**').length % 2 ? l : l.replace(/\*\*/g, ''))) }
+}
+
+/**
+ * A comment or notification in brief: a conclusion of 25 characters or fewer followed only by up to
+ * three bullets; else its head when it opens with one; else its first sentence, cut at 40.
+ */
+export function digest(md: string): Head {
   const lines = md.split('\n').map((l) => l.trim()).filter(Boolean)
   const rest = lines.slice(1)
-  const head = plain(lines[0] ?? '')
-  if (head && head.length <= 25 && rest.length <= 3 && rest.every((l) => /^[-*•]\s/.test(l))) return [head, ...rest.map((l) => plain(l.slice(1)))]
+  const first = plain(lines[0] ?? '')
+  if (first && first.length <= 25 && rest.length && rest.length <= 3 && rest.every((l) => /^[-*•]\s/.test(l))) return { label: '', lines: [first, ...rest.map((l) => `· ${plain(l.slice(1))}`)] }
+  const found = head(md)
+  if (found) return found
   const all = plain(md)
-  const first = /^.*?(?:[。！？]|[.!?](?=\s|$))/.exec(all)?.[0] ?? all
-  return first ? [first.length > 40 ? `${first.slice(0, 40)}…` : first] : []
+  const sentence = /^.*?(?:[。！？]|[.!?](?=\s|$))/.exec(all)?.[0] ?? all
+  return { label: '', lines: sentence ? [sentence.length > 40 ? `${sentence.slice(0, 40)}…` : sentence] : [] }
 }
-
-/** A description's leading result: a first paragraph opening with `==label==` and/or a bold sentence. */
-export function conclusion(md: string): { label: string; text: string } | null {
-  const para = md.trim().split(/\n\s*\n/)[0] ?? ''
-  const label = /^==([^=\n]+)==\s*/.exec(para)
-  const rest = label ? para.slice(label[0].length) : para
-  const bold = /^\*\*(.+?)\*\*/.exec(rest)
-  return label || bold ? { label: label?.[1].trim() ?? '', text: plain(bold ? bold[1] : rest) } : null
-}
-
-/** Every comment the plugin writes is a `/note`: Multica never starts an agent run for one. */
-export const noteBody = (text: string) => (/^\s*\/note(\s|$)/i.test(text) ? text.trim() : `/note ${text.trim()}`)
 
 export type Live = { close(): void }
 type Socket = {

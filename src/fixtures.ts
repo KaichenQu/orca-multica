@@ -1,5 +1,5 @@
 // Made-up data for the panel tests and `orca plugin check`.
-import { conclusion, digest } from './multica'
+import { digest, head } from './multica'
 import { BUILT_IN, type Detail, type Listing, type State } from './protocol'
 import { buildTree, type Item } from './tree'
 
@@ -47,7 +47,7 @@ export const STATE: State = {
 }
 export const OFF: State = { ...STATE, conn: 'off', user: '', workspace: '', workspaceSetting: '', unread: 0, counts: {}, live: false }
 
-const news = (actor: string, min: number, ...lines: string[]) => ({ actor, at: ago(min), lines })
+const news = (actor: string, min: number, ...lines: string[]) => ({ actor, at: ago(min), label: '', lines })
 // Titles shaped like real ones: long Chinese sentences, some with a 【】 or colon lead-in.
 export const INBOX: Listing = {
   sections: buildTree(
@@ -87,30 +87,33 @@ export const LISTING: Listing = {
   error: null
 }
 
-// A description and comment of real length and shape: result on top, then sections and a table.
-const DESCRIPTION = `==通过== **回调失败后按指数退避重试，超过 5 次转人工，值班群收到通知；对账与退款不受影响。**
+// Descriptions and comments of real length and shape: the result block on top, then the rest.
+const DESCRIPTION = `==已完成==
+1. 支付回调失败后按指数退避重试，超过 5 次转人工处理。
+2. 退避从 30 秒起翻倍，==高峰期不会压垮第三方==，也不会丢单。
+3. 请在预发环境确认值班群能收到带订单号的通知。
 
 ## 背景
 
-支付回调目前失败即丢，月底对账时才发现漏单，需要人工补单。这次把回调重试统一到结算服务里，退避间隔从 30 秒起每次翻倍，上限 5 次。
-
-## 范围
-
-- 回调接收与重试队列
-- 值班通知
-- 对账报表里的重试标记
+支付回调目前失败即丢，月底对账时才发现漏单，需要人工补单。这次把回调重试统一到结算服务里。
 
 ## 验收标准
 
 | 项 | 方法 | 结果 |
 | --- | --- | --- |
 | 退避间隔 | 单元测试 | 通过 |
-| 转人工 | 预发环境演练 | 通过 |
-| 通知 | 值班群截图 | 通过 |`
-const COMMENT = `已按评审意见改完
-- 退避上限改成 5 次，间隔从 30 秒起翻倍
-- 转人工后值班群会收到带订单号的通知
-- 对账报表加了重试次数一列，截图在附件里`
+| 转人工 | 预发环境演练 | 通过 |`
+const DESCRIPTION_OLD = `==通过== **回调失败后按指数退避重试，超过 5 次转人工。值班群会收到带订单号的通知。对账与退款不受影响。月底再复查一次。**
+
+## 背景
+
+支付回调目前失败即丢，月底对账时才发现漏单。`
+const COMMENT = `1. 退避上限改成 5 次，间隔从 30 秒起翻倍。
+2. 转人工后值班群会收到==带订单号==的通知。
+3. 对账报表加了重试次数一列，截图在附件里。`
+const COMMENT_OLD = `已按评审意见改完
+- 退避上限改成 5 次
+- 值班通知带上订单号`
 
 export const DETAIL: Detail = {
   id: 'hook',
@@ -120,13 +123,16 @@ export const DETAIL: Detail = {
   assignee: 'agent:a1',
   assigneeName: 'Builder',
   updatedAt: ago(5),
-  conclusion: conclusion(DESCRIPTION),
+  conclusion: head(DESCRIPTION),
   children: buildTree([item('k1', '退避参数', { status: 'done', groups: [''] }), item('k2', '告警接入', { status: 'in_progress', groups: [''] })]).flatMap((s) => s.nodes),
   progress: [1, 2],
-  news: { actor: 'Builder', at: ago(5), lines: digest(COMMENT) },
+  news: { actor: 'Builder', at: ago(5), ...digest(COMMENT) },
   comments: [
     { author: 'Builder', at: ago(5), content: COMMENT },
     { author: 'Alice', at: ago(90), content: '退避上限 3 次太少了，月底高峰时第三方回调本身就慢，建议放到 5 次，并且转人工时要带上订单号，不然值班的人还要再去查一遍。' }
   ],
   webUrl: 'https://multica.example/acme/issues/ACME-12'
 }
+
+/** The older result shape: state and a bold paragraph, and a comment with bullets. */
+export const DETAIL_OLD: Detail = { ...DETAIL, conclusion: head(DESCRIPTION_OLD), news: { actor: 'Alice', at: ago(90), ...digest(COMMENT_OLD) } }

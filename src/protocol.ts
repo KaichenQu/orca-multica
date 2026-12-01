@@ -14,8 +14,10 @@ export const BUILT_IN: StatusInfo[] = [
   ['cancelled', 'closed']
 ].map(([key, category]) => ({ key, name: key, category, archived: false }))
 
-/** A notification or comment in brief: who, when, and its `digest` lines. */
-export type News = { actor: string; at: number; lines: string[] }
+/** A result in brief (see `head` in multica.ts): an optional state label and up to three lines. */
+export type Head = { label: string; lines: string[] }
+/** A notification or comment in brief: who, when, and its head. */
+export type News = Head & { actor: string; at: number }
 
 /** One row of a tree: an inbox issue, or an issue in a status tab. */
 export type TreeNode = {
@@ -77,7 +79,7 @@ export type Detail = {
   assigneeName: string
   updatedAt: number
   /** The description's leading result block only. */
-  conclusion: { label: string; text: string } | null
+  conclusion: Head | null
   children: TreeNode[]
   progress: [done: number, total: number] | null
   /** The newest comment, for when the row carried no notification. */

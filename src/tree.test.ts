@@ -1,5 +1,5 @@
 import { assert, describe, test } from 'orca/testing'
-import { conclusion, digest, noteBody, parseInbox, parseIssue, plain, type InboxEvent, type Issue } from './multica'
+import { digest, head, parseInbox, parseIssue, plain, type InboxEvent, type Issue } from './multica'
 import { age, buildTree, inboxItems, issueItems, NO_LABEL, NO_PROJECT, shortName } from './tree'
 
 const meta = (id: string, parentId: string | null, projectId: string | null = 'p'): Issue => ({
@@ -22,7 +22,7 @@ const ev = (issueId: string | null, minute: number, read: boolean, id = `${issue
   read,
   at: at(minute),
   actor: 'agent:a1',
-  lines: [`said ${minute}`],
+  brief: { label: '', lines: [`said ${minute}`] },
   verdict: '',
   mention: false,
   status: 'in_review',
@@ -43,7 +43,7 @@ describe('inbox tree', () => {
     assert.equal(b.key, 'b')
     assert.equal(b.unread, true)
     assert.equal(b.at, at(3))
-    assert.deepEqual(b.news, { actor: 'Bot', at: at(3), lines: ['said 3'] })
+    assert.deepEqual(b.news, { actor: 'Bot', at: at(3), label: '', lines: ['said 3'] })
     assert.equal(b.title, 'title b', 'the issue title wins over the notification title')
     assert.equal(b.status, 'todo', 'the issue status wins over the one the notification carried')
   })
@@ -140,14 +140,14 @@ describe('API parsing', () => {
       read: false,
       at: Date.parse('2026-01-02T03:04:05Z'),
       actor: 'agent:a1',
-      lines: ['See PR done'],
+      brief: { label: '', lines: ['See PR done'] },
       verdict: '',
       mention: false,
       status: 'in_review',
       projectId: 'p1'
     })
     assert.deepEqual(
-      events.map((e) => [e.id, e.issueId, e.lines]),
+      events.map((e) => [e.id, e.issueId, e.brief.lines]),
       [
         ['n1', 'i1', ['See PR done']],
         ['n2', null, []]
@@ -193,26 +193,36 @@ describe('API parsing', () => {
     assert.equal(one('【会员积分】退货接入', undefined, '会员积分'), '退货接入', 'same as the parent: the next part')
   })
 
-  test('digest: a short conclusion with bullets, else the first sentence cut at 40', () => {
-    assert.deepEqual(digest('**可以合并**\n- 测试已过\n- 文案已改\n* 截图已附'), ['可以合并', '测试已过', '文案已改', '截图已附'])
-    assert.deepEqual(digest('改完了。还有一处待确认，见下文说明。\n第二段'), ['改完了。'])
-    assert.deepEqual(digest('已合并'), ['已合并'])
-    assert.deepEqual(digest('结论\n- a\n- b\n- c\n- d'), ['结论 - a - b - c - d'], 'four bullets is not the format')
-    assert.deepEqual(digest('x'.repeat(60)), [`${'x'.repeat(40)}…`])
-    assert.deepEqual(digest(''), [])
+  test('head: a state line and three numbered lines, highlights kept, nothing after', () => {
+    const md = '==已完成==\n1. 积分按新规则结算。\n2. 退货时==先扣积分==再退款。\n3. 请核对 [报表](https://x) 里的 `差额`。\n\n## 背景\n长文'
+    assert.deepEqual(head(md), { label: '已完成', lines: ['1. 积分按新规则结算。', '2. 退货时==先扣积分==再退款。', '3. 请核对 报表 里的 差额。'] })
+    assert.deepEqual(head('1. 只有编号\n2. 没有状态'), { label: '', lines: ['1. 只有编号', '2. 没有状态'] })
+    assert.deepEqual(head('1. 一\n3. 跳号不算'), { label: '', lines: ['1. 一'] })
+    assert.deepEqual(head('1. a\n2. b\n3. c\n4. d')?.lines, ['1. a', '2. b', '3. c'])
   })
 
-  test('conclusion: only a leading ==label== and/or bold first paragraph', () => {
-    assert.deepEqual(conclusion('==通过== **三类场景都按统一积分规则结算**\n\n## 背景\n长文'), { label: '通过', text: '三类场景都按统一积分规则结算' })
-    assert.deepEqual(conclusion('**只有结论句**\n\n其余'), { label: '', text: '只有结论句' })
-    assert.deepEqual(conclusion('==需补充== 缺少验收截图'), { label: '需补充', text: '缺少验收截图' })
-    assert.equal(conclusion('## 背景\n\n==通过== 不在开头'), null)
+  test('head, older shape: state and/or a bold paragraph, one sentence per line, three at most', () => {
+    assert.deepEqual(head('==通过== **三类场景都按统一积分规则结算。退货先扣积分。换货不变。月底复查。**\n\n## 背景'), {
+      label: '通过',
+      lines: ['三类场景都按统一积分规则结算。', '退货先扣积分。', '换货不变。']
+    })
+    assert.deepEqual(head('**只有结论句**\n\n其余'), { label: '', lines: ['只有结论句'] })
+    assert.deepEqual(head('==需补充== 缺少验收截图'), { label: '需补充', lines: ['缺少验收截图'] })
+    assert.equal(head('## 背景\n\n==通过== 不在开头'), null)
+    assert.deepEqual(head('**结论** 后面还有话。第二句。')?.lines, ['**结论** 后面还有话。', '第二句。'], 'a bold lead-in stays bold, the rest stays')
+  })
+
+  test('digest: a head when there is one, else a short conclusion with bullets, else the first sentence cut at 40', () => {
+    assert.deepEqual(digest('1. 改完了。\n2. 测试已过。').lines, ['1. 改完了。', '2. 测试已过。'])
+    assert.deepEqual(digest('**可以合并**\n- 测试已过\n- 文案已改\n* 截图已附').lines, ['可以合并', '· 测试已过', '· 文案已改', '· 截图已附'])
+    assert.deepEqual(digest('改完了。还有一处待确认，见下文说明。\n第二段').lines, ['改完了。'])
+    assert.deepEqual(digest('结论\n- a\n- b\n- c\n- d').lines, ['结论 - a - b - c - d'], 'four bullets is not the format')
+    assert.deepEqual(digest('x'.repeat(60)).lines, [`${'x'.repeat(40)}…`])
+    assert.deepEqual(digest(''), { label: '', lines: [] })
   })
 
   test('helpers', () => {
     assert.equal(plain('a'.repeat(300)).length, 200)
-    assert.equal(noteBody(' ok '), '/note ok')
-    assert.equal(noteBody('/NOTE already'), '/NOTE already')
     const now = at(0) + 3 * 86_400_000
     assert.deepEqual(
       [now - 5_000, now - 180_000, now - 7_200_000, at(0)].map((t) => age(t, now)),

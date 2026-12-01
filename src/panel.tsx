@@ -33,7 +33,7 @@ import {
   type PanelContext,
   type Tone
 } from 'orca'
-import type { Detail, Filters, GroupBy, Listing, News, Outcome, Section, State, TreeNode } from './protocol'
+import type { Detail, Filters, GroupBy, Head, Listing, News, Outcome, Section, State, TreeNode } from './protocol'
 import { age, shortName } from './tree'
 
 /** Built-ins carry Multica's own Chinese names; a custom status shows its workspace name. */
@@ -467,22 +467,64 @@ function BatchBar({ s }: { s: State }) {
 
 const back = () => (set(openId, null), set(detail, null))
 
+/** Where a marked line may wrap: a Latin word with its trailing space, else one character; spaces kept as no-break. */
+const units = (s: string) => (s.match(/[\w.,:;!?'"%/+()-]+ ?|./gsu) ?? []).map((u) => u.replace(/ /g, ' '))
+
+/**
+ * A line of a result: `==phrase==` on a highlighter tint, `**bold**` bold. Text has no background, so a
+ * marked line is a wrapping row of small pieces, the tinted ones in Boxes, and still flows like text.
+ */
+function Marked({ line }: { line: string }) {
+  const parts = line.split(/(==[^=]+==|\*\*[^*]+\*\*)/).filter(Boolean)
+  if (parts.length === 1 && parts[0] === line) return <Text size="sm">{line}</Text>
+  return (
+    <Box direction="row" wrap>
+      {parts.flatMap((p, i) => {
+        const mark = p.startsWith('==')
+        const bold = p.startsWith('**')
+        return units(mark || bold ? p.slice(2, -2) : p).map((u, j) =>
+          mark ? (
+            <Box key={`${i}.${j}`} background="warning">
+              <Text size="sm">{u}</Text>
+            </Box>
+          ) : (
+            <Text key={`${i}.${j}`} size="sm" weight={bold ? 'semibold' : 'regular'}>
+              {u}
+            </Text>
+          )
+        )
+      })}
+    </Box>
+  )
+}
+
+/** A result in brief: the state badge on its own line, then each line full width. */
+function Brief({ head }: { head: Head }) {
+  return (
+    <Stack gap="sm">
+      {head.label ? (
+        <Row>
+          <Badge tone={BADGE[head.label] ?? 'neutral'}>{head.label}</Badge>
+        </Row>
+      ) : null}
+      {head.lines.map((l, i) => (
+        <Marked key={i} line={l} />
+      ))}
+    </Stack>
+  )
+}
+
 function DetailView({ s }: { s: State }) {
   const d = read(detail)
   if (!d) return <Skeleton lines={6} label="加载中" />
   const st = look(d.status)
   const news = read(openNews) ?? d.news
-  const label = (text: string) => (
-    <Text size="xs" weight="semibold" muted>
-      {text}
-    </Text>
-  )
   const change = async (what: string) => {
     const out = await write([d.id], what)
     if (out && !out.some((o) => o.error)) await reloadDetail()
   }
   return (
-    <Stack gap="sm">
+    <Stack gap="lg">
       <Row gap="xs" wrap>
         {s.canOpenApp ? (
           <Button size="sm" variant="outline" icon="open-external" onPress={() => run(() => plugin.request('issue.openApp', { id: d.id }))}>
@@ -522,36 +564,21 @@ function DetailView({ s }: { s: State }) {
           />
         </Row>
       </Stack>
-      {d.conclusion ? (
-        <Stack gap="xs">
-          {label('结论')}
-          <Row gap="xs" align="center">
-            {d.conclusion.label ? (
-              <Box shrink={false}>
-                <Badge tone={BADGE[d.conclusion.label] ?? 'neutral'}>{d.conclusion.label}</Badge>
-              </Box>
-            ) : null}
-            <Text size="sm">{d.conclusion.text}</Text>
-          </Row>
-        </Stack>
-      ) : null}
+      {d.conclusion ? <Brief head={d.conclusion} /> : null}
       {d.children.length ? (
         <Stack gap="xs">
-          <Row justify="between" align="center">
-            {label('子项')}
-            {d.progress ? <Done of={d.progress} /> : null}
-          </Row>
+          {d.progress ? (
+            <Row justify="end">
+              <Done of={d.progress} />
+            </Row>
+          ) : null}
           <Tree data={{ sections: [{ title: '', unreadCount: 0, latest: 0, nodes: d.children }], total: d.children.length, error: null }} empty="" />
         </Stack>
       ) : null}
       {news?.lines.length ? (
-        <Stack gap="xs">
-          {label('最新')}
+        <Stack gap="sm">
           <Text muted size="xs">{`${news.actor || '未知'} · ${age(news.at, Date.now())}前`}</Text>
-          <Text size="sm">{news.lines[0]}</Text>
-          {news.lines.slice(1).map((l, i) => (
-            <Text key={i} size="sm" muted>{`· ${l}`}</Text>
-          ))}
+          <Brief head={news} />
         </Stack>
       ) : null}
       <Collapsible title={`评论 ${d.comments.length}`}>
@@ -564,7 +591,7 @@ function DetailView({ s }: { s: State }) {
           ))}
         </Stack>
       </Collapsible>
-      <Textarea label="评论" labelHidden placeholder="写评论（不触发智能体）" rows={2} value={read(comment)} onChange={(v) => set(comment, v)} />
+      <Textarea label="评论" labelHidden placeholder="评论" rows={2} value={read(comment)} onChange={(v) => set(comment, v)} />
       <Row>
         <Button
           size="sm"

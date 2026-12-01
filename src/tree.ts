@@ -79,7 +79,7 @@ export function inboxItems(events: InboxEvent[], issues: Map<string, Issue>, pro
       unread,
       dim: false,
       at: last.at,
-      news: { actor: name(last.actor), at: last.at, lines: last.lines },
+      news: { actor: name(last.actor), at: last.at, ...last.brief },
       // A verdict already read does not help pick what to open next.
       badge: !unread ? '' : last.mention && !last.read ? '@你' : last.verdict,
       mention,

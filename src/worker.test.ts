@@ -98,7 +98,7 @@ describe('worker', () => {
     )
     const root = inbox.sections[0].nodes[0]
     assert.deepEqual([root.key, root.dim, root.status], [uid(1), true, 'done'], 'a done ancestor is fetched too')
-    assert.deepEqual([root.children[0].key, root.children[0].news?.actor, root.children[0].news?.lines], [uid(2), 'Builder', ['Update 2']])
+    assert.deepEqual([root.children[0].key, root.children[0].news?.actor, root.children[0].news?.lines], [uid(2), 'Builder', ['**Update** 2']])
     const lookups = fake!.seen.filter((r) => r.query.has('ids')).map((r) => r.query.get('ids')!.split(',').sort())
     assert.deepEqual(lookups, [[uid(2), uid(3)], [uid(1)]], 'notified issues first, then their parents')
     assert.equal(bar().text, '收件箱 1')
@@ -296,7 +296,7 @@ describe('worker', () => {
       ]
     )
     assert.deepEqual([d.conclusion, d.assigneeName, d.webUrl], [null, 'Builder', 'https://app.example.com/acme/issues/ACME-1'])
-    assert.deepEqual(d.news, { actor: 'Builder', at: Date.parse('2026-11-02T00:00:00Z'), lines: ['second'] })
+    assert.deepEqual(d.news, { actor: 'Builder', at: Date.parse('2026-11-02T00:00:00Z'), label: '', lines: ['second'] })
     const before = fake!.seen.length
     await assert.rejects(worker!.request('issue.get', { id: '../me' }), /无效的问题 ID/)
     const out = (await worker!.request('issues.update', { ids: ['x/../../me'], status: 'done' })) as Outcome[]
@@ -304,7 +304,7 @@ describe('worker', () => {
     assert.equal(fake!.seen.slice(before).filter((r) => r.method !== 'GET').length, 0)
   })
 
-  test('writes: one call per issue, suppress_run, /note comments, per-issue failures, cached inbox issue refreshed', async () => {
+  test('writes: one call per issue, suppress_run, plain comments, per-issue failures, cached inbox issue refreshed', async () => {
     await start({ issues: [issue(1), issue(2)], inbox: [note(issue(1), 1)] })
     fake!.fail = (r) => (r.method === 'PUT' && r.path.endsWith(uid(2)) ? 422 : undefined)
     const out = (await worker!.request('issues.update', { ids: [uid(1), uid(2), uid(9)], status: 'done' })) as Outcome[]
@@ -324,7 +324,7 @@ describe('worker', () => {
     await worker!.request('issues.comment', { ids: [uid(1), uid(2)], text: '看过了 @Builder' })
     assert.deepEqual(
       fake!.seen.filter((r) => r.method === 'POST').map((r) => r.body),
-      [{ content: '/note 看过了 @Builder' }, { content: '/note 看过了 @Builder' }]
+      [{ content: '看过了 @Builder' }, { content: '看过了 @Builder' }]
     )
     assert.equal((await state()).counts.done, 1)
     assert.ok(worker!.posts.some((p) => p.event === 'stale'))

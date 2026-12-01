@@ -2,7 +2,7 @@
 // answers the panel, and keeps the status bar and notifications current.
 import { execFile } from 'node:child_process'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { api, conclusion, digest, HttpError, isId, noteBody, openLive, parseInbox, parseIssue, rows, safeServer, timing, type InboxEvent, type Issue, type Live, type Session, type SocketCtor } from './multica'
+import { api, digest, head, HttpError, isId, openLive, parseInbox, parseIssue, rows, safeServer, timing, type InboxEvent, type Issue, type Live, type Session, type SocketCtor } from './multica'
 import { BUILT_IN, type Detail, type IssueQuery, type Listing, type Option, type Outcome, type State } from './protocol'
 import { buildTree, inboxItems, issueItems, NO_PROJECT } from './tree'
 
@@ -448,10 +448,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       assignee: i.assignee,
       assigneeName: nameOf(i.assignee),
       updatedAt: i.updatedAt,
-      conclusion: conclusion(typeof raw.description === 'string' ? raw.description : ''),
+      conclusion: head(typeof raw.description === 'string' ? raw.description : ''),
       children: buildTree(issueItems(rows(kids, 'issues').map(parseIssue), 'parent', project), progress).flatMap((sec) => sec.nodes),
       progress: progress.get(i.id) ?? null,
-      news: newest ? { actor: newest.author, at: newest.at, lines: digest(newest.content) } : null,
+      news: newest ? { actor: newest.author, at: newest.at, ...digest(newest.content) } : null,
       comments,
       webUrl: `${appUrl}/${slug}/issues/${i.identifier || i.id}`
     }
@@ -468,7 +468,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   })
   orca.panels.handle('issues.comment', ({ ids, text }) => {
     if (!text.trim()) throw new Error('评论为空')
-    return each(ids, (s, id) => api(s, 'POST', `/api/issues/${id}/comments`, { body: { content: noteBody(text) } }))
+    return each(ids, (s, id) => api(s, 'POST', `/api/issues/${id}/comments`, { body: { content: text.trim() } }))
   })
   orca.panels.handle('inbox.read', async ({ id }) => {
     const s = need()
