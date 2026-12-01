@@ -1,6 +1,6 @@
 import { assert, describe, test } from 'orca/testing'
-import { noteBody, parseInbox, parseIssue, plain, type InboxEvent, type Issue } from './multica'
-import { age, buildTree, inboxItems, issueItems, NO_LABEL, NO_PROJECT } from './tree'
+import { conclusion, digest, noteBody, parseInbox, parseIssue, plain, type InboxEvent, type Issue } from './multica'
+import { age, buildTree, inboxItems, issueItems, NO_LABEL, NO_PROJECT, shortName } from './tree'
 
 const meta = (id: string, parentId: string | null, projectId: string | null = 'p'): Issue => ({
   id,
@@ -14,7 +14,7 @@ const meta = (id: string, parentId: string | null, projectId: string | null = 'p
   updatedAt: 0
 })
 const at = (minute: number) => Date.UTC(2026, 0, 1, 0, minute)
-const ev = (issueId: string | null, minute: number, read: boolean, id = `${issueId}@${minute}`): InboxEvent => ({
+const ev = (issueId: string | null, minute: number, read: boolean, id = `${issueId}@${minute}`, over: Partial<InboxEvent> = {}): InboxEvent => ({
   id,
   issueId,
   identifier: '',
@@ -22,9 +22,12 @@ const ev = (issueId: string | null, minute: number, read: boolean, id = `${issue
   read,
   at: at(minute),
   actor: 'agent:a1',
-  summary: `said ${minute}`,
+  lines: [`said ${minute}`],
+  verdict: '',
+  mention: false,
   status: 'in_review',
-  projectId: null
+  projectId: null,
+  ...over
 })
 const keys = (nodes: { key: string }[]) => nodes.map((n) => n.key)
 const projects = (id: string | null) => (id === 'p' ? 'Proj' : NO_PROJECT)
@@ -40,7 +43,7 @@ describe('inbox tree', () => {
     assert.equal(b.key, 'b')
     assert.equal(b.unread, true)
     assert.equal(b.at, at(3))
-    assert.equal(b.note, 'Bot：said 3')
+    assert.deepEqual(b.news, { actor: 'Bot', at: at(3), lines: ['said 3'] })
     assert.equal(b.title, 'title b', 'the issue title wins over the notification title')
     assert.equal(b.status, 'todo', 'the issue status wins over the one the notification carried')
   })
@@ -137,15 +140,17 @@ describe('API parsing', () => {
       read: false,
       at: Date.parse('2026-01-02T03:04:05Z'),
       actor: 'agent:a1',
-      summary: 'See PR done',
+      lines: ['See PR done'],
+      verdict: '',
+      mention: false,
       status: 'in_review',
       projectId: 'p1'
     })
     assert.deepEqual(
-      events.map((e) => [e.id, e.issueId, e.summary]),
+      events.map((e) => [e.id, e.issueId, e.lines]),
       [
-        ['n1', 'i1', 'See PR done'],
-        ['n2', null, '']
+        ['n1', 'i1', ['See PR done']],
+        ['n2', null, []]
       ]
     )
     assert.throws(() => parseInbox({ error: 'nope' }), /items/)
@@ -158,6 +163,50 @@ describe('API parsing', () => {
       ['qa_2', 'p', null, 'member:u1', [{ id: 'l', name: 'bug' }], Date.parse('2026-01-01T00:00:00Z')]
     )
     assert.equal(parseIssue({ id: 'j', status: 'todo' }).assignee, '')
+  })
+
+  test('action badge: an unread mention, else a short verdict on the newest notification', () => {
+    const badge = (...events: InboxEvent[]) => tree(events, [meta('x', null)])[0].nodes[0]
+    const mention = { mention: true }
+    assert.deepEqual([badge(ev('x', 1, false, 'm', mention)).badge, badge(ev('x', 1, false, 'm', mention)).mention], ['@你', true])
+    assert.equal(badge(ev('x', 1, true, 'r', { verdict: '通过' }), ev('x', 0, false, 'm', { ...mention, verdict: '转交' })).badge, '通过', 'a read mention gives way to the verdict')
+    assert.equal(badge(ev('x', 1, true, 'r', { verdict: '通过' })).badge, '', 'a read row carries no badge')
+    assert.equal(badge(ev('x', 1, false, 'v', { verdict: '通过' }), ev('x', 2, false, 'n')).badge, '', 'only the newest counts')
+    const [v] = parseInbox([{ id: 'n', body: '==需补充== 缺复现步骤', created_at: '2026-01-01T00:00:00Z', type: 'mentioned' }])
+    const [long] = parseInbox([{ id: 'l', body: '==这个标签太长了== x', created_at: '2026-01-01T00:00:00Z' }])
+    assert.deepEqual([v.verdict, v.mention, long.verdict], ['需补充', true, ''])
+  })
+
+  test('short names from titles of every shape', () => {
+    const one = (title: string, siblings: string[] = [title], parent = '') => shortName(title, siblings, parent)
+    assert.equal(one('【会员积分】下单、退货、换货三类场景'), '会员积分')
+    assert.equal(one('Gift Card 接入：余额不足时提示重试，冻结与过期分清'), 'Gift Card 接入')
+    assert.equal(one('上架流程 2/3：图片审核、下架与重新上架'), '上架流程 2/3')
+    assert.equal(one('库存盘点与货架标签对齐（2026-11-30）'), '库存盘点与货架标签对齐（2026-11-30）')
+    assert.equal(one('整理：梳理借阅流程整体 UI 并接入书目库…'), '整理：梳理借阅流程整体 UI 并接入书目库…', 'a generic two-character lead-in is no name')
+    assert.equal(one('这是一段超过十六个字的标题前缀不算短名字：后面'), '这是一段超过十六个字的标题前缀不算短名字：后面')
+    const siblings = ['【Phase 2 · 门店与试点】【收银台、小票】 接入新的收银接口与小票模板', '【Phase 2 · 门店与试点】【门店上线】 按店试点与回滚预案']
+    assert.deepEqual(
+      siblings.map((t) => one(t, siblings)),
+      ['收银台、小票', '门店上线']
+    )
+    assert.equal(one('【会员积分】退货接入', undefined, '会员积分'), '退货接入', 'same as the parent: the next part')
+  })
+
+  test('digest: a short conclusion with bullets, else the first sentence cut at 40', () => {
+    assert.deepEqual(digest('**可以合并**\n- 测试已过\n- 文案已改\n* 截图已附'), ['可以合并', '测试已过', '文案已改', '截图已附'])
+    assert.deepEqual(digest('改完了。还有一处待确认，见下文说明。\n第二段'), ['改完了。'])
+    assert.deepEqual(digest('已合并'), ['已合并'])
+    assert.deepEqual(digest('结论\n- a\n- b\n- c\n- d'), ['结论 - a - b - c - d'], 'four bullets is not the format')
+    assert.deepEqual(digest('x'.repeat(60)), [`${'x'.repeat(40)}…`])
+    assert.deepEqual(digest(''), [])
+  })
+
+  test('conclusion: only a leading ==label== and/or bold first paragraph', () => {
+    assert.deepEqual(conclusion('==通过== **三类场景都按统一积分规则结算**\n\n## 背景\n长文'), { label: '通过', text: '三类场景都按统一积分规则结算' })
+    assert.deepEqual(conclusion('**只有结论句**\n\n其余'), { label: '', text: '只有结论句' })
+    assert.deepEqual(conclusion('==需补充== 缺少验收截图'), { label: '需补充', text: '缺少验收截图' })
+    assert.equal(conclusion('## 背景\n\n==通过== 不在开头'), null)
   })
 
   test('helpers', () => {

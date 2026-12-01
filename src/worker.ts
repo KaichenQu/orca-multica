@@ -2,7 +2,7 @@
 // answers the panel, and keeps the status bar and notifications current.
 import { execFile } from 'node:child_process'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { api, HttpError, isId, noteBody, openLive, parseInbox, parseIssue, rows, safeServer, timing, type InboxEvent, type Issue, type Live, type Session, type SocketCtor } from './multica'
+import { api, conclusion, digest, HttpError, isId, noteBody, openLive, parseInbox, parseIssue, rows, safeServer, timing, type InboxEvent, type Issue, type Live, type Session, type SocketCtor } from './multica'
 import { BUILT_IN, type Detail, type IssueQuery, type Listing, type Option, type Outcome, type State } from './protocol'
 import { buildTree, inboxItems, issueItems, NO_PROJECT } from './tree'
 
@@ -276,6 +276,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         }
         for (const id of ids) if (!issues.has(id)) gone.add(id)
       }
+      const progress = await childProgress(s)
       if (g !== gen) return
       const items = inboxItems(events, issues, project, nameOf)
       const unread = items.filter((i) => i.unread)
@@ -288,18 +289,24 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
           })
       }
       known = new Set(unread.map((i) => i.key))
-      setInbox({ sections: buildTree(items), total: items.filter((i) => !i.dim).length, error: null }, unread.length)
+      setInbox({ sections: buildTree(items, progress), total: items.filter((i) => !i.dim).length, error: null }, unread.length)
     } catch (e) {
       if (e instanceof HttpError && (e.status === 401 || e.status === 403)) throw e
       if (g === gen) setInbox({ ...inbox, error: (e as Error).message }, state.unread)
     }
   }
 
+  /** Sub-issue counts for every parent in the workspace, in one request. */
+  async function childProgress(s: Session) {
+    const data = await api<{ progress?: { parent_issue_id: string; done: number; total: number }[] }>(s, 'GET', '/api/issues/child-progress')
+    return new Map((data.progress ?? []).map((p) => [p.parent_issue_id, [p.done, p.total] as [number, number]]))
+  }
+
   function setInbox(next: Listing, unread: number) {
     let json = JSON.stringify(next)
     // shortcut: posts and storage values are capped at 256 KiB, so a very large inbox loses its
     // notes; page the inbox if that ever bites.
-    if (json.length > 200_000) json = JSON.stringify(next, (k, v) => (k === 'note' ? '' : v))
+    if (json.length > 200_000) json = JSON.stringify(next, (k, v) => (k === 'news' ? null : v))
     if (json === JSON.stringify(inbox) && unread === state.unread) return
     inbox = JSON.parse(json) as Listing
     state.unread = unread
@@ -414,19 +421,25 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const query: Record<string, string | number | undefined> = { status: q.status, q: q.text.trim(), limit: 100, sort: 'updated_at', direction: 'desc' }
     for (const [field, values] of Object.entries(q.filters)) if (values.length && FILTER_QUERY[field]) Object.assign(query, FILTER_QUERY[field](values))
     // shortcut: the newest 100 matches only; add paging when a status needs more than search finds.
-    const data = await api<{ total?: number }>(s, 'GET', '/api/issues', { query })
+    const [data, progress] = await Promise.all([api<{ total?: number }>(s, 'GET', '/api/issues', { query }), childProgress(s)])
     const list = rows(data, 'issues').map(parseIssue)
-    return { sections: buildTree(issueItems(list, q.groupBy, project)), total: data.total ?? list.length, error: null }
+    return { sections: buildTree(issueItems(list, q.groupBy, project), progress), total: data.total ?? list.length, error: null }
   })
   orca.panels.handle('issue.get', async ({ id }) => {
     const s = need()
     checkId(id)
-    const [raw, cs] = await Promise.all([api<Record<string, unknown>>(s, 'GET', `/api/issues/${id}`), api(s, 'GET', `/api/issues/${id}/comments`)])
+    const [raw, cs, kids, progress] = await Promise.all([
+      api<Record<string, unknown>>(s, 'GET', `/api/issues/${id}`),
+      api(s, 'GET', `/api/issues/${id}/comments`),
+      api(s, 'GET', `/api/issues/${id}/children`),
+      childProgress(s)
+    ])
     const i = parseIssue(raw)
     const comments = rows(cs, 'comments')
       .map((c) => ({ author: nameOf(`${c.author_type}:${c.author_id}`), at: Date.parse(String(c.created_at)) || 0, content: String(c.content ?? '') }))
       .sort((a, b) => b.at - a.at)
       .slice(0, 10)
+    const newest = comments[0]
     const detail: Detail = {
       id: i.id,
       identifier: i.identifier,
@@ -435,7 +448,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       assignee: i.assignee,
       assigneeName: nameOf(i.assignee),
       updatedAt: i.updatedAt,
-      description: typeof raw.description === 'string' ? raw.description : '',
+      conclusion: conclusion(typeof raw.description === 'string' ? raw.description : ''),
+      children: buildTree(issueItems(rows(kids, 'issues').map(parseIssue), 'parent', project), progress).flatMap((sec) => sec.nodes),
+      progress: progress.get(i.id) ?? null,
+      news: newest ? { actor: newest.author, at: newest.at, lines: digest(newest.content) } : null,
       comments,
       webUrl: `${appUrl}/${slug}/issues/${i.identifier || i.id}`
     }
@@ -470,13 +486,19 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     schedule()
     return state.conn === 'ok' ? `Multica：收件箱 ${state.unread} 个未读` : `Multica：${state.message || '未连接'}`
   })
-  orca.settings.onDidChange(async () => {
+  // Only the changed key counts: the connect handler's own writes arrive here one at a time, and
+  // reading every setting mid-way would revert the other one and restart over its connect.
+  orca.settings.onDidChange(async ({ key }) => {
     const next = await readConfig()
-    const reconnect = next.serverUrl !== cfg.serverUrl || next.workspace !== cfg.workspace || next.appUrl !== cfg.appUrl
-    cfg = next
-    Object.assign(state, { serverUrl: cfg.serverUrl, workspaceSetting: cfg.workspace })
-    if (reconnect) await restart()
-    else schedule()
+    if (key === 'serverUrl' || key === 'workspace' || key === 'appUrl') {
+      if (next[key] === cfg[key]) return
+      cfg = { ...cfg, [key]: next[key] }
+      Object.assign(state, { serverUrl: cfg.serverUrl, workspaceSetting: cfg.workspace })
+      await restart()
+    } else {
+      cfg = { ...cfg, pollSec: next.pollSec, notify: next.notify }
+      schedule()
+    }
   })
 
   stop = () => {

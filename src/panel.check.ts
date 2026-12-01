@@ -2,6 +2,8 @@
 import { defineCheck } from 'orca/testing'
 import { DETAIL, INBOX, LISTING, OFF, STATE } from './fixtures'
 
+const EMPTY = { sections: [], total: 0, error: null }
+
 const worker = (state = STATE) => ({
   'state.get': state,
   'inbox.get': INBOX,
@@ -15,5 +17,8 @@ export default defineCheck({
   inboxCollapsed: { requests: worker(), persisted: { plugin: { closed: ['epic'] } } },
   issues: { requests: worker(), persisted: { plugin: { tab: 'issues' } } },
   byLabel: { requests: worker(), persisted: { plugin: { tab: 'issues', groupBy: 'label' } } },
-  authError: { requests: worker({ ...STATE, conn: 'auth', message: '401 invalid token' }) }
+  authError: { requests: worker({ ...STATE, conn: 'auth', message: '401 invalid token' }) },
+  unreadOnly: { requests: worker(), persisted: { plugin: { inboxView: { unread: true, mention: false, project: '' } } } },
+  detail: { requests: worker(), persisted: { plugin: { openId: 'hook' } } },
+  empty: { requests: { ...worker({ ...STATE, unread: 0 }), 'inbox.get': EMPTY } }
 })

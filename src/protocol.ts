@@ -14,6 +14,9 @@ export const BUILT_IN: StatusInfo[] = [
   ['cancelled', 'closed']
 ].map(([key, category]) => ({ key, name: key, category, archived: false }))
 
+/** A notification or comment in brief: who, when, and its `digest` lines. */
+export type News = { actor: string; at: number; lines: string[] }
+
 /** One row of a tree: an inbox issue, or an issue in a status tab. */
 export type TreeNode = {
   key: string
@@ -24,8 +27,14 @@ export type TreeNode = {
   /** Shown only for context: an ancestor with no notification of its own. */
   dim: boolean
   at: number
-  /** Newest notification, "actor：summary"; empty in status tabs. */
-  note: string
+  /** The newest notification; null in status tabs and on dim ancestors. */
+  news: News | null
+  /** Its action: '@你' for an unread mention, else a short `==verdict==`, else ''. */
+  badge: string
+  /** Any of its notifications mentions the reader. */
+  mention: boolean
+  /** Sub-issues done (done or closed) and in all, when it has any. */
+  progress: [done: number, total: number] | null
   unreadCount: number
   latest: number
   children: TreeNode[]
@@ -67,7 +76,12 @@ export type Detail = {
   assignee: string
   assigneeName: string
   updatedAt: number
-  description: string
+  /** The description's leading result block only. */
+  conclusion: { label: string; text: string } | null
+  children: TreeNode[]
+  progress: [done: number, total: number] | null
+  /** The newest comment, for when the row carried no notification. */
+  news: News | null
   comments: Comment[]
   webUrl: string
 }

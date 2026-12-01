@@ -98,7 +98,7 @@ describe('worker', () => {
     )
     const root = inbox.sections[0].nodes[0]
     assert.deepEqual([root.key, root.dim, root.status], [uid(1), true, 'done'], 'a done ancestor is fetched too')
-    assert.deepEqual([root.children[0].key, root.children[0].note], [uid(2), 'Builder：Update 2'])
+    assert.deepEqual([root.children[0].key, root.children[0].news?.actor, root.children[0].news?.lines], [uid(2), 'Builder', ['Update 2']])
     const lookups = fake!.seen.filter((r) => r.query.has('ids')).map((r) => r.query.get('ids')!.split(',').sort())
     assert.deepEqual(lookups, [[uid(2), uid(3)], [uid(1)]], 'notified issues first, then their parents')
     assert.equal(bar().text, '收件箱 1')
@@ -106,6 +106,16 @@ describe('worker', () => {
     await worker!.command('multica-inbox.refresh')
     assert.equal(fake!.seen.slice(before).filter((r) => r.query.has('ids')).length, 0, 'the next poll reuses cached issues')
     assert.deepEqual(worker!.refusals, [])
+  })
+
+  test('sub-issue progress counts every child, notified or not, from one request; detail lists the children', async () => {
+    const kids = [issue(2, { parent_issue_id: uid(1), status: 'done' }), issue(3, { parent_issue_id: uid(1), status: 'cancelled' }), issue(4, { parent_issue_id: uid(1) })]
+    await start({ issues: [issue(1), ...kids], inbox: [note(kids[2], 1)] })
+    const root = ((await worker!.request('inbox.get')) as Listing).sections[0].nodes[0]
+    assert.deepEqual([root.key, root.progress, root.children.length], [uid(1), [2, 3], 1])
+    assert.equal(fake!.seen.filter((r) => r.path === '/api/issues/child-progress').length, 1)
+    const d = (await worker!.request('issue.get', { id: uid(1) })) as Detail
+    assert.deepEqual([d.progress, d.children.map((c) => c.key).sort()], [[2, 3], kids.map((k) => k.id).sort()])
   })
 
   test('statuses: counted and listed by exact key, custom ones included, never by category', async () => {
@@ -118,7 +128,8 @@ describe('worker', () => {
     assert.equal(s.statuses.find((x) => x.key === 'qa_check')!.name, '验收')
     assert.deepEqual(s.counts, { backlog: 1, todo: 1, parked: 1, in_progress: 1, in_review: 2, qa_check: 1, blocked: 1, done: 0, cancelled: 0 })
     const review = (await worker!.request('issues.query', { status: 'in_review', text: '', filters: {}, groupBy: 'parent' })) as Listing
-    assert.deepEqual([review.total, fake!.seen.at(-1)!.query.get('status'), fake!.seen.at(-1)!.query.get('status_category')], [2, 'in_review', null])
+    const asked = fake!.seen.filter((r) => r.path === '/api/issues').at(-1)!.query
+    assert.deepEqual([review.total, asked.get('status'), asked.get('status_category')], [2, 'in_review', null])
     const qa = (await worker!.request('issues.query', { status: 'qa_check', text: '', filters: {}, groupBy: 'parent' })) as Listing
     assert.deepEqual([qa.total, qa.sections[0].nodes[0].status], [1, 'qa_check'])
     // A status write sends the key itself, custom ones too.
@@ -200,6 +211,13 @@ describe('worker', () => {
     assert.deepEqual([off.conn, off.unread, host.data().secrets, host.data().storage.inbox], ['off', 0, {}, undefined])
   })
 
+  test('one press connects: new server, workspace and token in a single connect', async () => {
+    fake = await startServer({ workspaces: [{ id: 'w1', slug: 'acme' }, { id: 'w2', slug: 'other' }] })
+    worker = await mountWorker(main, { host: mockHost({ settings: { serverUrl: 'https://api.multica.ai', workspace: 'old' } }) })
+    const s = (await worker.request('connect', { serverUrl: fake.url, workspace: 'acme', token: TOKEN })) as State
+    assert.deepEqual([s.conn, s.workspace, s.message], ['ok', 'acme', ''])
+  })
+
   test('the token never goes to a server it was not entered for', async () => {
     await start({ issues: [issue(1)] })
     other = await startServer()
@@ -252,7 +270,8 @@ describe('worker', () => {
         ['Alice', 'first']
       ]
     )
-    assert.deepEqual([d.description, d.assigneeName, d.webUrl], ['Body 1', 'Builder', 'https://app.example.com/acme/issues/ACME-1'])
+    assert.deepEqual([d.conclusion, d.assigneeName, d.webUrl], [null, 'Builder', 'https://app.example.com/acme/issues/ACME-1'])
+    assert.deepEqual(d.news, { actor: 'Builder', at: Date.parse('2026-11-02T00:00:00Z'), lines: ['second'] })
     const before = fake!.seen.length
     await assert.rejects(worker!.request('issue.get', { id: '../me' }), /无效的问题 ID/)
     const out = (await worker!.request('issues.update', { ids: ['x/../../me'], status: 'done' })) as Outcome[]

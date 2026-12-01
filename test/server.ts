@@ -92,7 +92,8 @@ export async function startServer(data: { issues?: Raw[]; inbox?: Raw[]; workspa
     if (failed) return send(failed, { error: 'injected' })
     if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(401, { error: 'invalid token' })
     const q = url.searchParams
-    const one = /^\/api\/issues\/([^/]+)(\/comments)?$/.exec(url.pathname)
+    const one = /^\/api\/issues\/([^/]+)(\/comments|\/children)?$/.exec(url.pathname)
+    const terminal = (i: Raw) => ['done', 'closed'].includes(categoryOf(String(i.status)))
     if (url.pathname === '/api/me') return send(200, { id: 'u1', name: 'Alice' })
     if (url.pathname === '/api/workspaces') return send(200, db.workspaces)
     if (url.pathname === '/api/workspaces/w1/members') return send(200, [{ id: 'm1', user_id: 'u1', name: 'Alice' }])
@@ -102,6 +103,11 @@ export async function startServer(data: { issues?: Raw[]; inbox?: Raw[]; workspa
     if (url.pathname === '/api/issue-statuses') return send(200, { statuses: STATUSES, total: STATUSES.length })
     if (url.pathname === '/api/config') return send(200, { daemon_setup_target: 'self_host', daemon_app_url: 'https://app.example.com/' })
     if (url.pathname === '/api/inbox') return send(200, db.inbox)
+    if (url.pathname === '/api/issues/child-progress') {
+      const parents = [...new Set(db.issues.map((i) => i.parent_issue_id).filter(Boolean))]
+      const kids = (p: unknown) => db.issues.filter((i) => i.parent_issue_id === p)
+      return send(200, { progress: parents.map((p) => ({ parent_issue_id: p, total: kids(p).length, done: kids(p).filter(terminal).length })) })
+    }
     if (url.pathname === '/api/issues') {
       const ids = q.get('ids')?.split(',')
       const actors = q.get('assignee_filters')?.split(',').filter(Boolean) ?? []
@@ -124,6 +130,7 @@ export async function startServer(data: { issues?: Raw[]; inbox?: Raw[]; workspa
       ;(db.comments[String(found.id)] ??= []).push(c)
       return send(201, c)
     }
+    if (one![2] === '/children') return send(200, { issues: db.issues.filter((i) => i.parent_issue_id === found.id) })
     if (one![2]) return send(200, db.comments[String(found.id)] ?? [])
     if (req.method === 'PUT') {
       const b = s.body as Raw

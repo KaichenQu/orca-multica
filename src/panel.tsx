@@ -1,21 +1,23 @@
 // The Multica panel: inbox tree, issues by status, issue detail, connect form.
 import {
   atom,
+  Badge,
   Box,
   Button,
   Callout,
   Checkbox,
   Collapsible,
+  EmptyState,
   Field,
   Heading,
   host,
   IconButton,
   Input,
-  KeyValue,
   List,
   ListItem,
   Markdown,
   plugin,
+  Progress,
   read,
   Row,
   Select,
@@ -26,32 +28,32 @@ import {
   Tabs,
   Text,
   Textarea,
+  Toolbar,
   update,
   type PanelContext,
   type Tone
 } from 'orca'
-import type { Detail, Filters, GroupBy, Listing, Outcome, Section, State, TreeNode } from './protocol'
-import { age } from './tree'
+import type { Detail, Filters, GroupBy, Listing, News, Outcome, Section, State, TreeNode } from './protocol'
+import { age, shortName } from './tree'
 
-type Look = [mark: string, tone?: Tone]
 /** Built-ins carry Multica's own Chinese names; a custom status shows its workspace name. */
-const BUILT_IN: Record<string, [string, ...Look]> = {
-  backlog: ['待规划', '◌'],
-  todo: ['待办', '○'],
-  in_progress: ['进行中', '◐', 'warning'],
-  in_review: ['审核中', '◑', 'accent'],
-  blocked: ['已阻塞', '⊘', 'danger'],
-  done: ['已完成', '●', 'success'],
-  cancelled: ['已取消', '⊘']
+const BUILT_IN: Record<string, [name: string, tone?: Tone]> = {
+  backlog: ['待规划'],
+  todo: ['待办'],
+  in_progress: ['进行中', 'warning'],
+  in_review: ['审核中', 'accent'],
+  blocked: ['已阻塞', 'danger'],
+  done: ['已完成', 'success'],
+  cancelled: ['已取消', 'danger']
 }
-const BY_CATEGORY: Record<string, Look> = { unstarted: ['○'], started: ['◐', 'warning'], done: ['●', 'success'], closed: ['⊘'] }
-function look(key: string): { name: string; mark: string; tone?: Tone } {
+const BY_CATEGORY: Record<string, Tone> = { started: 'warning', done: 'success', closed: 'danger' }
+function look(key: string): { name: string; tone?: Tone } {
   const b = BUILT_IN[key]
-  if (b) return { name: b[0], mark: b[1], tone: b[2] }
+  if (b) return { name: b[0], tone: b[1] }
   const st = read(state)?.statuses.find((x) => x.key === key)
-  const [mark, tone] = BY_CATEGORY[st?.category ?? ''] ?? ['·']
-  return { name: st?.name ?? key, mark, tone }
+  return { name: st?.name ?? key, tone: BY_CATEGORY[st?.category ?? ''] }
 }
+const BADGE: Record<string, Tone> = { '@你': 'accent', 通过: 'success', 需补充: 'warning' }
 const FILTERS: [field: string, name: string][] = [
   ['assignee', '经办人'],
   ['label', '标签']
@@ -66,8 +68,9 @@ export const closed = atom<string[]>('closed', [], { persist: 'plugin' })
 export const text = atom('text', '', { persist: 'plugin' })
 export const filters = atom<Filters>('filters', {}, { persist: 'plugin' })
 export const groupBy = atom<GroupBy>('groupBy', 'parent', { persist: 'plugin' })
-const openId = atom<string | null>(null)
-const openNote = atom('')
+export const view = atom('inboxView', { unread: false, mention: false, project: '' }, { persist: 'plugin' })
+const openId = atom<string | null>('openId', null, { persist: 'plugin' })
+const openNews = atom<News | null>(null)
 const detail = atom<Detail | null>(null)
 const settingsOpen = atom(false)
 const form = atom<{ serverUrl?: string; workspace?: string; token?: string }>({})
@@ -115,9 +118,9 @@ function requery(change: () => void, delayMs = 0): void {
   searchTimer = setTimeout(() => void loadTab(), delayMs)
 }
 
-async function openIssue(id: string, note = ''): Promise<void> {
+async function openIssue(id: string, news: News | null = null): Promise<void> {
   set(openId, id)
-  set(openNote, note)
+  set(openNews, news)
   set(detail, null)
   set(comment, '')
   await reloadDetail()
@@ -165,18 +168,25 @@ export function setup(ctx: PanelContext): void {
     void loadTab()
   })
   void plugin.request('inbox.get').then((l) => set(inbox, l))
+  void reloadDetail()
 }
 
+/** Not started is hollow, so the shape tells it apart where tones are close. */
 function Mark({ status: key }: { status: string }) {
   const l = look(key)
   return (
-    <Text tone={l.tone} muted={!l.tone}>
-      {l.mark}
-    </Text>
+    <Box shrink={false}>
+      <Text size="xs" tone={l.tone} muted={!l.tone}>
+        {l.tone ? '●' : '○'}
+      </Text>
+    </Box>
   )
 }
 
-function NodeRow({ node, depth, now }: { node: TreeNode; depth: number; now: number }) {
+const names = (nodes: TreeNode[], parent: string) => nodes.map((n) => shortName(n.title, nodes.map((x) => x.title), parent))
+const parents = (nodes: TreeNode[]): string[] => nodes.flatMap((n) => (n.children.length ? [n.key, ...parents(n.children)] : []))
+
+function NodeRow({ node, name, depth, now }: { node: TreeNode; name: string; depth: number; now: number }) {
   const shut = read(closed).includes(node.key)
   const toggle = () => update(closed, (c) => (shut ? c.filter((k) => k !== node.key) : [...c, node.key]))
   const id = node.issueId
@@ -185,39 +195,51 @@ function NodeRow({ node, depth, now }: { node: TreeNode; depth: number; now: num
       <Row gap="xs" align="center">
         {depth ? <Box width={depth * 16} shrink={false} /> : null}
         {node.children.length ? (
-          <IconButton icon={shut ? 'expand' : 'collapse'} label={`${shut ? '展开' : '收起'} ${node.title}`} variant="ghost" size="xs" onPress={toggle} />
+          <IconButton icon={shut ? 'expand' : 'collapse'} label={`${shut ? '展开' : '收起'} ${name}`} variant="ghost" size="xs" onPress={toggle} />
         ) : (
           <Box width={24} shrink={false} />
         )}
         <Box grow>
           {read(selecting) && id ? (
-            <Checkbox label={node.title} checked={read(picked).includes(id)} onChange={(on) => update(picked, (p) => (on ? [...p, id] : p.filter((x) => x !== id)))} />
+            <Checkbox label={name} checked={read(picked).includes(id)} onChange={(on) => update(picked, (p) => (on ? [...p, id] : p.filter((x) => x !== id)))} />
           ) : (
             <List label={node.title}>
-              <ListItem onPress={() => id && openIssue(id, node.note)}>
+              <ListItem onPress={() => id && openIssue(id, node.news)}>
                 <Row gap="xs" align="center">
                   <Mark status={node.status} />
-                  <Box grow>
+                  <Box grow minWidth={0}>
                     <Text truncate weight={node.unread ? 'semibold' : 'regular'} muted={node.dim}>
-                      {node.title}
+                      {name}
                     </Text>
                   </Box>
-                  {node.unreadCount ? (
-                    <Text tone="danger" size="xs">
-                      ●
-                    </Text>
-                  ) : node.at ? (
-                    <Text muted size="xs">
-                      {age(node.at, now)}
-                    </Text>
+                  {node.badge ? (
+                    <Box shrink={false}>
+                      <Text size="xs" weight="medium" tone={BADGE[node.badge] ?? 'neutral'} muted={!BADGE[node.badge]}>
+                        {node.badge}
+                      </Text>
+                    </Box>
                   ) : null}
+                  {node.progress ? <Done of={node.progress} /> : null}
+                  {/* The name gives way; the mark or age keeps its width on one line. */}
+                  <Box shrink={false}>
+                    {/* An open parent leaves its children's dots to them; folded, it carries them. */}
+                    {node.unread || (shut && node.unreadCount) ? (
+                      <Text tone="danger" size="xs">
+                        ●
+                      </Text>
+                    ) : node.at ? (
+                      <Text muted size="xs">
+                        {age(node.at, now)}
+                      </Text>
+                    ) : null}
+                  </Box>
                 </Row>
               </ListItem>
             </List>
           )}
         </Box>
       </Row>
-      {shut ? null : node.children.map((c) => <NodeRow key={c.key} node={c} depth={depth + 1} now={now} />)}
+      {shut ? null : names(node.children, name).map((n, i) => <NodeRow key={node.children[i].key} node={node.children[i]} name={n} depth={depth + 1} now={now} />)}
     </Stack>
   )
 }
@@ -228,7 +250,7 @@ function Tree({ data, empty }: { data: Listing | null; empty: string }) {
   return (
     <Stack gap="sm">
       {data.error ? <Callout tone="danger">{data.error}</Callout> : null}
-      {data.sections.length ? null : <Text muted>{empty}</Text>}
+      {data.sections.length || data.error ? null : <EmptyState title={empty} icon="check" />}
       {data.sections.map((s: Section) => (
         <Stack key={s.title} gap="none">
           {s.title ? (
@@ -239,11 +261,70 @@ function Tree({ data, empty }: { data: Listing | null; empty: string }) {
               {s.unreadCount ? <Text tone="danger" size="xs">{String(s.unreadCount)}</Text> : null}
             </Row>
           ) : null}
-          {s.nodes.map((n) => (
-            <NodeRow key={n.key} node={n} depth={0} now={now} />
+          {names(s.nodes, '').map((n, i) => (
+            <NodeRow key={s.nodes[i].key} node={s.nodes[i]} name={n} depth={0} now={now} />
           ))}
         </Stack>
       ))}
+    </Stack>
+  )
+}
+
+/** Sub-issues done of all, as a bar and n/m. */
+function Done({ of: [done, total] }: { of: [number, number] }) {
+  return (
+    <Box direction="row" gap="xs" align="center" shrink={false}>
+      <Box width={32}>
+        <Progress label="子项进度" labelHidden value={Math.round((done / total) * 100)} />
+      </Box>
+      <Text muted size="xs">{`${done}/${total}`}</Text>
+    </Box>
+  )
+}
+
+function InboxTab() {
+  const data = read(inbox)
+  const v = read(view)
+  // A row shows when it matches, or when anything under it does.
+  const keep = (n: TreeNode): TreeNode[] => {
+    const children = n.children.flatMap(keep)
+    return children.length || (!n.dim && (!v.unread || n.unread) && (!v.mention || n.mention)) ? [{ ...n, children }] : []
+  }
+  const shown = data && {
+    ...data,
+    sections: data.sections.filter((sec) => !v.project || sec.title === v.project).map((sec) => ({ ...sec, nodes: sec.nodes.flatMap(keep) })).filter((sec) => sec.nodes.length)
+  }
+  const folded = read(closed).length > 0
+  const filtering = v.unread || v.mention || !!v.project
+  const projects = [...new Set([...(data?.sections.map((sec) => sec.title) ?? []), v.project].filter(Boolean))]
+  return (
+    <Stack gap="sm">
+      {data && !data.sections.length && !filtering ? null : (
+      <Toolbar label="收件箱筛选" gap="xs">
+        <Button size="sm" variant={v.unread ? 'solid' : 'ghost'} tooltip="只看未读" onPress={() => update(view, (x) => ({ ...x, unread: !x.unread }))}>
+          未读
+        </Button>
+        <Button size="sm" variant={v.mention ? 'solid' : 'ghost'} tooltip="只看提到我的" onPress={() => update(view, (x) => ({ ...x, mention: !x.mention }))}>
+          @我
+        </Button>
+        <Select
+          label="项目"
+          labelHidden
+          value={v.project || '*'}
+          options={[{ value: '*', label: '全部项目' }, ...projects.map((p) => ({ value: p, label: p }))]}
+          onChange={(p) => update(view, (x) => ({ ...x, project: p === '*' ? '' : p }))}
+        />
+        <Box grow />
+        <IconButton
+          icon={folded ? 'add' : 'remove'}
+          label={folded ? '全部展开' : '全部收起'}
+          variant="ghost"
+          size="sm"
+          onPress={() => set(closed, folded ? [] : (data?.sections.flatMap((sec) => parents(sec.nodes)) ?? []))}
+        />
+      </Toolbar>
+      )}
+      <Tree data={shown} empty={filtering ? '没有符合的' : '收件箱为空'} />
     </Stack>
   )
 }
@@ -385,8 +466,13 @@ function DetailView({ s }: { s: State }) {
         <Skeleton lines={6} label="加载中" />
       </Stack>
     )
-  const note = read(openNote)
   const st = look(d.status)
+  const news = read(openNews) ?? d.news
+  const label = (text: string) => (
+    <Text size="xs" weight="semibold" muted>
+      {text}
+    </Text>
+  )
   const change = async (what: string) => {
     const out = await write([d.id], what)
     if (out && !out.some((o) => o.error)) await reloadDetail()
@@ -406,35 +492,68 @@ function DetailView({ s }: { s: State }) {
           网页打开
         </Button>
       </Row>
-      <Heading level={2}>{d.title}</Heading>
-      <KeyValue
-        items={[
-          { label: '编号', value: d.identifier, code: true },
-          { label: '更新', value: `${age(d.updatedAt, Date.now())}前` },
-          ...(note ? [{ label: '最新通知', value: note }] : [])
-        ]}
-      />
-      <Select
-        label="状态"
-        value={d.status}
-        options={[
-          ...s.statuses.filter((x) => !x.archived || x.key === d.status).map((x) => ({ value: x.key, label: look(x.key).name })),
-          ...(s.statuses.some((x) => x.key === d.status) ? [] : [{ value: d.status, label: st.name }])
-        ]}
-        disabled={read(busy)}
-        onChange={(v) => void change(`status:${v}`)}
-      />
-      <Select
-        label="经办人"
-        value={d.assignee || 'none'}
-        options={s.options.assignee ?? []}
-        disabled={read(busy)}
-        onChange={(v) => void change(`assignee:${v === 'none' ? '' : v}`)}
-      />
-      <Collapsible title="描述" defaultOpen={!!d.description}>
-        {d.description ? <Markdown content={d.description} /> : <Text muted>无</Text>}
-      </Collapsible>
-      <Collapsible title={`评论 ${d.comments.length}`} defaultOpen>
+      <Stack gap="xs">
+        <Heading level={1}>{d.title}</Heading>
+        {/* Status and assignee are shown once, by the controls that change them. */}
+        <Row gap="xs" align="center" wrap>
+          <Text muted size="xs">
+            {d.identifier}
+          </Text>
+          <Mark status={d.status} />
+          <Select
+            label="状态"
+            labelHidden
+            value={d.status}
+            options={[
+              ...s.statuses.filter((x) => !x.archived || x.key === d.status).map((x) => ({ value: x.key, label: look(x.key).name })),
+              ...(s.statuses.some((x) => x.key === d.status) ? [] : [{ value: d.status, label: st.name }])
+            ]}
+            disabled={read(busy)}
+            onChange={(v) => void change(`status:${v}`)}
+          />
+          <Select
+            label="经办人"
+            labelHidden
+            value={d.assignee || 'none'}
+            options={s.options.assignee ?? []}
+            disabled={read(busy)}
+            onChange={(v) => void change(`assignee:${v === 'none' ? '' : v}`)}
+          />
+        </Row>
+      </Stack>
+      {d.conclusion ? (
+        <Stack gap="xs">
+          {label('结论')}
+          <Row gap="xs" align="center">
+            {d.conclusion.label ? (
+              <Box shrink={false}>
+                <Badge tone={BADGE[d.conclusion.label] ?? 'neutral'}>{d.conclusion.label}</Badge>
+              </Box>
+            ) : null}
+            <Text size="sm">{d.conclusion.text}</Text>
+          </Row>
+        </Stack>
+      ) : null}
+      {d.children.length ? (
+        <Stack gap="xs">
+          <Row justify="between" align="center">
+            {label('子项')}
+            {d.progress ? <Done of={d.progress} /> : null}
+          </Row>
+          <Tree data={{ sections: [{ title: '', unreadCount: 0, latest: 0, nodes: d.children }], total: d.children.length, error: null }} empty="" />
+        </Stack>
+      ) : null}
+      {news?.lines.length ? (
+        <Stack gap="xs">
+          {label('最新')}
+          <Text muted size="xs">{`${news.actor || '未知'} · ${age(news.at, Date.now())}前`}</Text>
+          <Text size="sm">{news.lines[0]}</Text>
+          {news.lines.slice(1).map((l, i) => (
+            <Text key={i} size="sm" muted>{`· ${l}`}</Text>
+          ))}
+        </Stack>
+      ) : null}
+      <Collapsible title={`评论 ${d.comments.length}`}>
         <Stack gap="sm">
           {d.comments.map((c, i) => (
             <Stack key={`${c.at}-${i}`} gap="none">
@@ -444,7 +563,7 @@ function DetailView({ s }: { s: State }) {
           ))}
         </Stack>
       </Collapsible>
-      <Textarea label="评论" labelHidden placeholder="写评论（不触发智能体）" rows={3} value={read(comment)} onChange={(v) => set(comment, v)} />
+      <Textarea label="评论" labelHidden placeholder="写评论（不触发智能体）" rows={2} value={read(comment)} onChange={(v) => set(comment, v)} />
       <Row>
         <Button
           size="sm"
@@ -542,7 +661,7 @@ export default function Panel() {
             }}
           >
             <Tab value="inbox" label={`收件箱 ${s.unread}`}>
-              <Tree data={read(inbox)} empty="收件箱为空" />
+              <InboxTab />
             </Tab>
             <Tab value="issues" label="问题">
               <IssuesTab s={s} />

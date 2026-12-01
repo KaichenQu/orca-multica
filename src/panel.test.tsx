@@ -44,36 +44,74 @@ describe('panel', () => {
     assert.deepEqual(view.errors, [])
   })
 
-  test('inbox first: sections, nested one-line rows, red mark or age', async () => {
+  test('inbox first: sections, nested one-line rows with short name, badge, progress, red mark or age', async () => {
     view = await mount(panel, { host: host() })
     assert.match(view.summary().join('\n'), /"收件箱 2" selected/)
     const t = tree()
     assert.ok(t.indexOf('"Web"') < t.indexOf('"未归项目"'))
-    assert.ok(view.find({ label: '收起 Payments rework' }))
-    assert.ok(view.find(row('Webhook retries')))
+    assert.ok(view.find({ label: '收起 支付改造' }), 'a 【】 lead-in is the short name')
+    assert.ok(view.find(row('回调重试')), 'same lead-in as the parent: the next part')
+    assert.ok(view.find(row('对账手册')) && view.find(row('登录测试偶发失败（2026-11-28）')) && view.find(row('库存盘点与货架标签对齐，')))
+    assert.equal(view.find({ text: /回调、对账与退款/ }), null, 'the rest of a title waits for the detail')
+    assert.deepEqual(
+      ['@你', '需补充', '转交'].map((b) => [b, view!.find({ type: 'Text', text: b })?.props.tone]),
+      [
+        ['@你', 'accent'],
+        ['需补充', 'warning'],
+        ['转交', 'neutral']
+      ]
+    )
+    assert.ok(t.includes('"2/5"') && view.find({ type: 'Progress' })?.props.value === 40, 'the parent shows its sub-issues done')
     assert.ok(t.includes('"3 小时"'), 'a read row shows its age')
-    assert.ok(!t.includes('Retries now back off'), 'the note waits for the detail view')
+    const ageBox = view.findAll({ type: 'Box' }).find((b) => b.text === '3 小时')
+    assert.equal(ageBox?.props.shrink, false, 'the age keeps its width; the title truncates')
+    assert.ok(!t.includes('重试已加退避'), 'the notification waits for the detail view')
     assert.deepEqual([view.errors, view.warnings, view.refusals], [[], [], []])
   })
 
-  test('collapsing a parent hides its children and stays collapsed through a refresh', async () => {
+  test('collapsing a parent hides its children and stays collapsed through a refresh; one control folds all', async () => {
     view = await mount(panel, { host: host() })
-    await view.press({ label: '收起 Payments rework' })
-    assert.equal(view.find(row('Webhook retries')), null)
+    const dots = () => view!.findAll({ type: 'Text', text: '●' }).filter((x) => x.props.tone === 'danger').length
+    // Red dots: one per unread row, plus the blocked row's status dot.
+    assert.equal(dots(), 4, 'open: none on the dim parent')
+    await view.press({ label: '收起 支付改造' })
+    assert.equal(view.find(row('回调重试')), null)
+    assert.equal(dots(), 3, 'folded: the parent carries its children\'s dot')
     assert.deepEqual(view.persisted.plugin?.closed, ['epic'])
     await view.post('inbox', { ...INBOX })
-    assert.equal(view.find(row('Webhook retries')), null)
-    await view.press({ label: '展开 Payments rework' })
-    assert.ok(view.find(row('Webhook retries')))
+    assert.equal(view.find(row('回调重试')), null)
+    await view.press({ label: '全部展开' })
+    assert.ok(view.find(row('回调重试')))
+    await view.press({ label: '全部收起' })
+    assert.deepEqual(view.persisted.plugin?.closed, ['epic'])
+  })
+
+  test('inbox filters: unread, mentions, project; an ancestor stays while a descendant matches; choices persist', async () => {
+    view = await mount(panel, { host: host() })
+    const shown = () => ['支付改造', '回调重试', '退款接口', '对账手册', '登录测试', '库存盘点'].filter((n) => view!.find(row(n)))
+    await view.press({ text: '未读' })
+    assert.deepEqual(shown(), ['支付改造', '回调重试', '退款接口', '登录测试'])
+    await view.press({ text: '@我' })
+    assert.deepEqual(shown(), ['支付改造', '回调重试'])
+    await view.press({ text: '@我' })
+    await view.select({ label: '项目' }, '未归项目')
+    assert.deepEqual(shown(), ['登录测试'])
+    assert.deepEqual(view.persisted.plugin?.inboxView, { unread: true, mention: false, project: '未归项目' })
   })
 
   test('a row opens the detail; status, assignee and comment go to the worker', async () => {
     const ok = (input: { ids: string[] }): Outcome[] => input.ids.map((id) => ({ id, error: null }))
     view = await mount(panel, { host: host({ 'issues.update': ok, 'issues.comment': ok, 'issue.openApp': () => ({ ok: true }) }) })
-    await view.press(row('Webhook retries'))
+    await view.press(row('回调重试'))
     assert.deepEqual(sent.find((c) => c.name === 'issue.get')!.input, { id: 'hook' })
-    assert.ok(tree().includes('Builder：Retries now back off'))
-    assert.ok(tree().includes('Retry failed webhooks'))
+    const t = tree()
+    assert.ok(['【支付改造】回调重试：失败后按指数退避重试，超过上限转人工并通知值班', 'ACME-12'].every((x) => t.includes(`"${x}"`)), 'title, identifier')
+    assert.deepEqual([view.valueOf({ label: '状态' }), view.valueOf({ label: '经办人' })], ['in_review', 'agent:a1'], 'status and assignee, shown by their controls')
+    assert.ok(t.includes('"回调失败后按指数退避重试，超过 5 次转人工，值班群收到通知；对账与退款不受影响。"') && view.find({ type: 'Badge', text: '通过' }), 'the conclusion with its label')
+    assert.ok(!t.includes('月底对账时才发现漏单') && !t.includes('验收标准'), 'nothing else from the description')
+    assert.ok(view.find(row('退避参数')) && t.includes('"1/2"'), 'sub-issues with progress')
+    assert.ok(['重试已加退避', '· 上限 5 次', '· 失败转人工'].every((x) => t.includes(`"${x}"`)), 'the newest notification, conclusion and bullets')
+    assert.equal(view.find({ type: 'Text', text: '已按评审意见改完' }), null, 'the row notification wins over the newest comment')
     assert.equal(view.valueOf({ label: '状态' }), 'in_review')
     await view.select({ label: '状态' }, 'qa_check')
     await view.select({ label: '经办人' }, 'none')
@@ -92,12 +130,12 @@ describe('panel', () => {
     await view.press({ text: '网页打开' })
     assert.deepEqual(view.refusals, [])
     await view.press({ text: '返回' })
-    assert.ok(view.find(row('Payments rework')))
+    assert.ok(view.find(row('支付改造')))
   })
 
   test('issues tab: every workspace status with its own name and count; query by status, search, filter, grouping', async () => {
     view = await mount(panel, { host: host(), ...onIssues })
-    assert.ok(view.find(row('Retry budget')), 'sub-issue nested under its parent')
+    assert.ok(view.find(row('对账接口')), 'sub-issue nested under its parent')
     assert.ok(tree().includes('4 / 12'))
     assert.ok(tree().includes('"验收 4"') && tree().includes('"审核中 12"'))
     await view.select({ label: '状态' }, 'qa_check')
@@ -125,12 +163,12 @@ describe('panel', () => {
       ...onIssues
     })
     await view.press({ text: '批量' })
-    await view.toggle({ label: 'Checkout times out' })
+    await view.toggle({ label: '结算服务' })
     await view.type({ label: '搜索' }, 'retry')
     assert.ok(view.find({ text: '0 项' }), 'searching cleared the selection')
     await view.type({ label: '搜索' }, '')
-    await view.toggle({ label: 'Checkout times out' })
-    await view.toggle({ label: 'Dark mode contrast' })
+    await view.toggle({ label: '结算服务' })
+    await view.toggle({ label: '深色主题下表格分隔线对比度不足，需要换成主题自带的颜色' })
     await view.select({ label: '操作' }, 'status:done')
     await view.press({ text: '下一步' })
     assert.ok(tree().includes('2 项将设为「已完成」'))
@@ -138,7 +176,13 @@ describe('panel', () => {
     await view.press({ text: '确认（2）' })
     assert.deepEqual(asked, { ids: ['i1', 'i3'], status: 'done' })
     assert.ok(tree().includes('完成 1，失败 1'))
-    assert.ok(tree().includes('Dark mode contrast：422 invalid status'))
+    assert.ok(tree().includes('深色主题下表格分隔线对比度不足，需要换成主题自带的颜色：422 invalid status'))
+  })
+
+  test('an empty inbox shows its empty state and no filter bar', async () => {
+    view = await mount(panel, { host: host({ 'inbox.get': () => ({ sections: [], total: 0, error: null }) }) })
+    assert.ok(view.find({ type: 'EmptyState', label: '收件箱为空' }))
+    assert.equal(view.find({ text: '未读', role: 'button' }), null)
   })
 
   test('a token the server rejects is named on top of the tabs', async () => {

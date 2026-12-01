@@ -3,7 +3,7 @@
 import type { GroupBy, Section, TreeNode } from './protocol'
 import type { InboxEvent, Issue } from './multica'
 
-export type Item = Omit<TreeNode, 'children' | 'unreadCount' | 'latest'> & {
+export type Item = Omit<TreeNode, 'children' | 'unreadCount' | 'latest' | 'progress'> & {
   parentId: string | null
   /** Section titles; only a root's count. */
   groups: string[]
@@ -14,7 +14,7 @@ export const NO_LABEL = '无标签'
 
 const byActivity = (a: { unreadCount: number; latest: number }, b: typeof a) => Number(b.unreadCount > 0) - Number(a.unreadCount > 0) || b.latest - a.latest
 
-export function buildTree(items: Item[]): Section[] {
+export function buildTree(items: Item[], progress: Map<string, [number, number]> = new Map()): Section[] {
   const byKey = new Map(items.map((i) => [i.key, i]))
   const kids = new Map<string, Item[]>()
   for (const it of items) {
@@ -28,6 +28,7 @@ export function buildTree(items: Item[]): Section[] {
     const { parentId: _p, groups: _g, ...rest } = it
     return {
       ...rest,
+      progress: progress.get(it.key) ?? null,
       children,
       unreadCount: children.reduce((n, c) => n + c.unreadCount, it.unread ? 1 : 0),
       latest: children.reduce((t, c) => Math.max(t, c.latest), it.at)
@@ -55,19 +56,20 @@ export function buildTree(items: Item[]): Section[] {
  * gives time and note), plus each missing ancestor, dim, so the tree has its parents.
  */
 export function inboxItems(events: InboxEvent[], issues: Map<string, Issue>, project: (id: string | null) => string, name: (actor: string) => string): Item[] {
-  const folded = new Map<string, { last: InboxEvent; unread: boolean }>()
+  const folded = new Map<string, { last: InboxEvent; unread: boolean; mention: boolean }>()
   for (const e of events) {
     const k = e.issueId ?? e.id
     const f = folded.get(k)
-    if (!f) folded.set(k, { last: e, unread: !e.read })
+    if (!f) folded.set(k, { last: e, unread: !e.read, mention: e.mention })
     else {
       f.unread ||= !e.read
+      f.mention ||= e.mention
       if (e.at > f.last.at) f.last = e
     }
   }
   const items: Item[] = []
   const have = new Set(folded.keys())
-  for (const [key, { last, unread }] of folded) {
+  for (const [key, { last, unread, mention }] of folded) {
     const meta = last.issueId ? issues.get(last.issueId) : undefined
     items.push({
       key,
@@ -77,13 +79,16 @@ export function inboxItems(events: InboxEvent[], issues: Map<string, Issue>, pro
       unread,
       dim: false,
       at: last.at,
-      note: [name(last.actor), last.summary].filter(Boolean).join('：'),
+      news: { actor: name(last.actor), at: last.at, lines: last.lines },
+      // A verdict already read does not help pick what to open next.
+      badge: !unread ? '' : last.mention && !last.read ? '@你' : last.verdict,
+      mention,
       parentId: meta?.parentId ?? null,
       groups: [project(meta?.projectId ?? last.projectId)]
     })
     for (let p = meta?.parentId ? issues.get(meta.parentId) : undefined; p && !have.has(p.id); p = p.parentId ? issues.get(p.parentId) : undefined) {
       have.add(p.id)
-      items.push({ key: p.id, issueId: p.id, title: p.title, status: p.status, unread: false, dim: true, at: 0, note: '', parentId: p.parentId, groups: [project(p.projectId)] })
+      items.push({ key: p.id, issueId: p.id, title: p.title, status: p.status, unread: false, dim: true, at: 0, news: null, badge: '', mention: false, parentId: p.parentId, groups: [project(p.projectId)] })
     }
   }
   return items
@@ -99,10 +104,34 @@ export function issueItems(issues: Issue[], groupBy: GroupBy, project: (id: stri
     unread: false,
     dim: false,
     at: i.updatedAt,
-    note: '',
+    news: null,
+    badge: '',
+    mention: false,
     parentId: i.parentId,
     groups: groupBy === 'project' ? [project(i.projectId)] : groupBy === 'label' ? (i.labels.length ? i.labels.map((l) => l.name) : [NO_LABEL]) : ['']
   }))
+}
+
+/**
+ * A title's name parts, shortest first: the text in each leading 【】, then a lead-in of 4 to 16
+ * characters before the first colon (shorter is a generic word such as 调研), then what is left.
+ */
+export function segments(title: string): string[] {
+  const out: string[] = []
+  for (let t = title.trim(); t; ) {
+    const m = /^【([^】]+)】\s*([\s\S]*)$/.exec(t) ?? /^([^：:]{4,16})[：:]\s*([\s\S]*)$/.exec(t)
+    if (!m) return [...out, t]
+    out.push(m[1].trim())
+    t = m[2].trim()
+  }
+  return out
+}
+
+/** A row's short name: its first part, or the next one when the parent or a sibling has the same. */
+export function shortName(title: string, siblings: string[], parent: string): string {
+  const [first, next] = segments(title)
+  const clash = first === parent || siblings.filter((t) => segments(t)[0] === first).length > 1
+  return (clash && next) || first || title
 }
 
 export function age(at: number, now: number): string {

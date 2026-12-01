@@ -115,7 +115,11 @@ export type InboxEvent = {
   read: boolean
   at: number
   actor: string
-  summary: string
+  /** The body as digest lines (see `digest`). */
+  lines: string[]
+  /** A leading `==label==` verdict of four characters or fewer, else ''. */
+  verdict: string
+  mention: boolean
   status: string
   projectId: string | null
 }
@@ -132,7 +136,9 @@ export function parseInbox(data: unknown): InboxEvent[] {
       read: r.read === true,
       at: time(r.created_at),
       actor: `${str(r.actor_type)}:${str(r.actor_id)}`,
-      summary: plain(str(r.body)),
+      lines: digest(str(r.body)),
+      verdict: /^\s*==([^=\n]{1,4})==/.exec(str(r.body))?.[1].trim() ?? '',
+      mention: r.type === 'mentioned',
       status: str(r.issue_status),
       projectId: strOrNull(r.issue_project_id)
     }))
@@ -146,6 +152,29 @@ export function plain(md: string): string {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 200)
+}
+
+/**
+ * A comment or notification in a few lines: a conclusion of 25 characters or fewer followed only by
+ * up to three bullets gives those; anything else its first sentence, cut at 40 characters.
+ */
+export function digest(md: string): string[] {
+  const lines = md.split('\n').map((l) => l.trim()).filter(Boolean)
+  const rest = lines.slice(1)
+  const head = plain(lines[0] ?? '')
+  if (head && head.length <= 25 && rest.length <= 3 && rest.every((l) => /^[-*•]\s/.test(l))) return [head, ...rest.map((l) => plain(l.slice(1)))]
+  const all = plain(md)
+  const first = /^.*?(?:[。！？]|[.!?](?=\s|$))/.exec(all)?.[0] ?? all
+  return first ? [first.length > 40 ? `${first.slice(0, 40)}…` : first] : []
+}
+
+/** A description's leading result: a first paragraph opening with `==label==` and/or a bold sentence. */
+export function conclusion(md: string): { label: string; text: string } | null {
+  const para = md.trim().split(/\n\s*\n/)[0] ?? ''
+  const label = /^==([^=\n]+)==\s*/.exec(para)
+  const rest = label ? para.slice(label[0].length) : para
+  const bold = /^\*\*(.+?)\*\*/.exec(rest)
+  return label || bold ? { label: label?.[1].trim() ?? '', text: plain(bold ? bold[1] : rest) } : null
 }
 
 /** Every comment the plugin writes is a `/note`: Multica never starts an agent run for one. */
