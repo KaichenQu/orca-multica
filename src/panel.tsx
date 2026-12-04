@@ -250,21 +250,31 @@ function Tree({ data, empty }: { data: Listing | null; empty: string }) {
     <Stack gap="sm">
       {data.error ? <Callout tone="danger">{data.error}</Callout> : null}
       {data.sections.length || data.error ? null : <EmptyState title={empty} icon="check" />}
-      {data.sections.map((s: Section) => (
-        <Stack key={s.title} gap="none">
-          {s.title ? (
-            <Row gap="xs" align="center">
-              <Text weight="semibold" size="sm">
-                {s.title}
-              </Text>
-              {s.unreadCount ? <Text muted size="xs">{String(s.unreadCount)}</Text> : null}
-            </Row>
-          ) : null}
-          {names(s.nodes, '').map((n, i) => (
-            <NodeRow key={s.nodes[i].key} node={s.nodes[i]} name={n} depth={0} now={now} />
-          ))}
-        </Stack>
-      ))}
+      {data.sections.map((s: Section) => {
+        // A section folds like a parent row; '§' keeps its key apart from the issue ids in `closed`.
+        const key = `§${s.title}`
+        const shut = !!s.title && read(closed).includes(key)
+        return (
+          <Stack key={s.title} gap="none">
+            {s.title ? (
+              <Row gap="xs" align="center">
+                <Text weight="semibold" size="sm">
+                  {s.title}
+                </Text>
+                {s.unreadCount ? <Text muted size="xs">{String(s.unreadCount)}</Text> : null}
+                <IconButton
+                  icon={shut ? 'expand' : 'collapse'}
+                  label={(shut ? t.expand : t.collapse)(s.title)}
+                  variant="ghost"
+                  size="xs"
+                  onPress={() => update(closed, (c) => (shut ? c.filter((k) => k !== key) : [...c, key]))}
+                />
+              </Row>
+            ) : null}
+            {shut ? null : names(s.nodes, '').map((n, i) => <NodeRow key={s.nodes[i].key} node={s.nodes[i]} name={n} depth={0} now={now} />)}
+          </Stack>
+        )
+      })}
     </Stack>
   )
 }

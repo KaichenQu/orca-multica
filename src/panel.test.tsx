@@ -89,6 +89,11 @@ describe('panel', () => {
     assert.ok(view.find(row('回调重试')))
     await view.press({ label: '全部收起' })
     assert.deepEqual(view.persisted.plugin?.closed, ['epic'])
+    await view.press({ label: '收起 未归项目' })
+    assert.deepEqual([view.find(row('登录测试')), !!view.find(row('支付改造'))], [null, true], 'a section folds on its own')
+    assert.deepEqual(view.persisted.plugin?.closed, ['epic', '§未归项目'])
+    await view.press({ label: '展开 未归项目' })
+    assert.ok(view.find(row('登录测试')))
   })
 
   test('the inbox filters by project, and the choice persists', async () => {
