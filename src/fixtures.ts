@@ -15,7 +15,6 @@ const item = (key: string, title: string, over: Partial<Item> = {}): Item => ({
   at: ago(30),
   news: null,
   badge: '',
-  mention: false,
   parentId: null,
   groups: ['Web'],
   ...over
@@ -68,7 +67,6 @@ export const INBOX: Listing = {
         status: 'in_review',
         at: ago(5),
         unread: true,
-        mention: true,
         badge: '@',
         news: news('Builder', 5, '重试已加退避', '上限 5 次', '失败转人工')
       }),
@@ -163,7 +161,7 @@ export const INBOX_EN: Listing = {
   sections: buildTree(
     [
       item('epic', 'Move payments to the new settlement service', { dim: true, at: 0, status: 'in_progress' }),
-      item('hook', 'Retry failed payment callbacks with backoff', { parentId: 'epic', status: 'in_review', at: ago(5), unread: true, mention: true, badge: '@' }),
+      item('hook', 'Retry failed payment callbacks with backoff', { parentId: 'epic', status: 'in_review', at: ago(5), unread: true, badge: '@' }),
       item('refund', 'Partial refunds: check amounts and idempotency keys', { parentId: 'epic', status: 'in_progress', at: ago(40), unread: true, badge: 'Needs info' }),
       item('report', 'Reconciliation report: add a retry count column', { parentId: 'epic', status: 'qa_check', at: ago(95) }),
       item('doc', 'Reconciliation runbook: add dashboard links', { parentId: 'epic', status: 'done', at: ago(180) }),

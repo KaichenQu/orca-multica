@@ -33,8 +33,6 @@ export type TreeNode = {
   news: News | null
   /** Its action: '@' for an unread mention (the panel words it), else a short `==verdict==`, else ''. */
   badge: string
-  /** Any of its notifications mentions the reader. */
-  mention: boolean
   /** Sub-issues done (done or closed) and in all, when it has any. */
   progress: [done: number, total: number] | null
   unreadCount: number

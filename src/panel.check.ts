@@ -18,7 +18,6 @@ export default defineCheck({
   issues: { requests: worker(), persisted: { plugin: { tab: 'issues' } } },
   byLabel: { requests: worker(), persisted: { plugin: { tab: 'issues', groupBy: 'label' } } },
   authError: { requests: worker({ ...STATE, conn: 'auth', message: '401 invalid token' }) },
-  unreadOnly: { requests: worker(), persisted: { plugin: { inboxView: { unread: true, mention: false, project: '' } } } },
   detail: { requests: worker(), persisted: { plugin: { openId: 'hook' } } },
   detailOld: { requests: { ...worker(), 'issue.get': DETAIL_OLD }, persisted: { plugin: { openId: 'hook' } } },
   // The catalog pictures: English sample data.

@@ -169,7 +169,7 @@ describe('API parsing', () => {
   test('action badge: an unread mention, else a short verdict on the newest notification', () => {
     const badge = (...events: InboxEvent[]) => tree(events, [meta('x', null)])[0].nodes[0]
     const mention = { mention: true }
-    assert.deepEqual([badge(ev('x', 1, false, 'm', mention)).badge, badge(ev('x', 1, false, 'm', mention)).mention], ['@', true], 'the panel words it')
+    assert.equal(badge(ev('x', 1, false, 'm', mention)).badge, '@', 'the panel words it')
     assert.equal(badge(ev('x', 1, true, 'r', { verdict: '通过' }), ev('x', 0, false, 'm', { ...mention, verdict: '转交' })).badge, '通过', 'a read mention gives way to the verdict')
     assert.equal(badge(ev('x', 1, true, 'r', { verdict: '通过' })).badge, '', 'a read row carries no badge')
     assert.equal(badge(ev('x', 1, false, 'v', { verdict: '通过' }), ev('x', 2, false, 'n')).badge, '', 'only the newest counts')
@@ -211,6 +211,7 @@ describe('API parsing', () => {
     assert.deepEqual(head('1. 只有编号\n2. 没有状态'), { label: '', lines: ['1. 只有编号', '2. 没有状态'] })
     assert.deepEqual(head('1. 一\n3. 跳号不算'), { label: '', lines: ['1. 一'] })
     assert.deepEqual(head('1. a\n2. b\n3. c\n4. d')?.lines, ['1. a', '2. b', '3. c'])
+    assert.deepEqual(head('==通过== 已交付。*合并后在 2 * 3 台上复核。*')?.lines, ['已交付。', '合并后在 2 * 3 台上复核。'], 'italic marks go, a spaced asterisk stays')
   })
 
   test('head, older shape: state and/or a bold paragraph, one sentence per line, three at most', () => {

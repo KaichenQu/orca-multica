@@ -55,9 +55,11 @@ addresses excepted).
 - After a 401 or 403 the plugin stops polling until the token or server changes or **Refresh** is pressed.
 - Updates arrive over Multica's realtime channel (`/ws`); polling is the fallback. The status bar shows
   the unread count; pressing it refreshes.
-- Links to the web app need its address: from `appUrl`, else from the server's `/api/config`. Without
-  one, **Open in browser** and **Open in app** are hidden. **Open in app** (macOS) uses
-  `multica://open/issue?url=…`.
+- An issue's detail has one open button: the Multica app on macOS (`multica://open/issue?url=…`),
+  the browser elsewhere and when the app is not installed. It needs the web app's address, from `appUrl`, else from the server's
+  `/api/config`; without one it is hidden.
+- **Done** on a detail sets the issue to the workspace's first status in the done category.
+- An unread inbox row is bold, a read one regular; a folded parent is bold while a sub-issue is unread.
 
 ## Development
 

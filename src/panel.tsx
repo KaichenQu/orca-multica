@@ -35,7 +35,7 @@ import {
   type Tone
 } from 'orca'
 import { builtIns, setLocale, t } from './i18n'
-import type { Detail, Filters, GroupBy, Head, Listing, News, Outcome, Section, State, TreeNode } from './protocol'
+import type { Detail, Filters, GroupBy, Listing, News, Outcome, Section, State, TreeNode } from './protocol'
 import { age, shortName } from './tree'
 
 /** Names come from the server's catalog; built-in keys keep their own tone, custom ones their category's. */
@@ -45,8 +45,6 @@ function look(key: string): { name: string; tone?: Tone } {
   const st = read(state)?.statuses.find((x) => x.key === key) ?? builtIns().find((x) => x.key === key)
   return { name: st?.name ?? key, tone: TONE[key] ?? BY_CATEGORY[st?.category ?? ''] }
 }
-/** '@' is an unread mention; the others are the workspace's own `==verdict==` words. */
-const BADGE: Record<string, Tone> = { '@': 'accent', 通过: 'success', 需补充: 'warning' }
 const FILTERS = ['assignee', 'label'] as const
 
 export const state = atom<State | null>(null)
@@ -58,7 +56,7 @@ export const closed = atom<string[]>('closed', [], { persist: 'plugin' })
 export const text = atom('text', '', { persist: 'plugin' })
 export const filters = atom<Filters>('filters', {}, { persist: 'plugin' })
 export const groupBy = atom<GroupBy>('groupBy', 'parent', { persist: 'plugin' })
-export const view = atom('inboxView', { unread: false, mention: false, project: '' }, { persist: 'plugin' })
+export const view = atom('inboxView', { project: '' }, { persist: 'plugin' })
 const openId = atom<string | null>('openId', null, { persist: 'plugin' })
 const openNews = atom<News | null>(null)
 const detail = atom<Detail | null>(null)
@@ -179,6 +177,8 @@ function Mark({ status: key }: { status: string }) {
   )
 }
 
+const AGE_WIDTH = 48
+
 const names = (nodes: TreeNode[], parent: string) => nodes.map((n) => shortName(n.title, nodes.map((x) => x.title), parent))
 const parents = (nodes: TreeNode[]): string[] => nodes.flatMap((n) => (n.children.length ? [n.key, ...parents(n.children)] : []))
 
@@ -211,26 +211,22 @@ function NodeRow({ node, name, depth, now }: { node: TreeNode; name: string; dep
                 <Row gap="xs" align="center">
                   <Mark status={node.status} />
                   <Box grow minWidth={0}>
-                    <Text truncate weight={node.unread ? 'semibold' : 'regular'} muted={node.dim}>
+                    {/* Unread is the weight alone; a folded parent carries its children's. */}
+                    <Text truncate weight={node.unread || (shut && node.unreadCount) ? 'semibold' : 'regular'} muted={node.dim}>
                       {name}
                     </Text>
                   </Box>
                   {node.badge ? (
                     <Box shrink={false}>
-                      <Text size="xs" weight="medium" tone={BADGE[node.badge] ?? 'neutral'} muted={!BADGE[node.badge]}>
+                      <Text size="xs" muted>
                         {node.badge === '@' ? t.mention : node.badge}
                       </Text>
                     </Box>
                   ) : null}
                   {node.progress ? <Done of={node.progress} /> : null}
-                  {/* The name gives way; the mark or age keeps its width on one line. */}
-                  <Box shrink={false}>
-                    {/* An open parent leaves its children's dots to them; folded, it carries them. */}
-                    {node.unread || (shut && node.unreadCount) ? (
-                      <Text tone="danger" size="xs">
-                        ●
-                      </Text>
-                    ) : node.at ? (
+                  {/* The name gives way; the age column keeps one width, so what stands before it lines up. */}
+                  <Box shrink={false} width={AGE_WIDTH} align="end">
+                    {node.at ? (
                       <Text muted size="xs">
                         {age(node.at, now)}
                       </Text>
@@ -261,7 +257,7 @@ function Tree({ data, empty }: { data: Listing | null; empty: string }) {
               <Text weight="semibold" size="sm">
                 {s.title}
               </Text>
-              {s.unreadCount ? <Text tone="danger" size="xs">{String(s.unreadCount)}</Text> : null}
+              {s.unreadCount ? <Text muted size="xs">{String(s.unreadCount)}</Text> : null}
             </Row>
           ) : null}
           {names(s.nodes, '').map((n, i) => (
@@ -288,28 +284,14 @@ function Done({ of: [done, total] }: { of: [number, number] }) {
 function InboxTab() {
   const data = read(inbox)
   const v = read(view)
-  // A row shows when it matches, or when anything under it does.
-  const keep = (n: TreeNode): TreeNode[] => {
-    const children = n.children.flatMap(keep)
-    return children.length || (!n.dim && (!v.unread || n.unread) && (!v.mention || n.mention)) ? [{ ...n, children }] : []
-  }
-  const shown = data && {
-    ...data,
-    sections: data.sections.filter((sec) => !v.project || sec.title === v.project).map((sec) => ({ ...sec, nodes: sec.nodes.flatMap(keep) })).filter((sec) => sec.nodes.length)
-  }
+  const shown = data && { ...data, sections: data.sections.filter((sec) => !v.project || sec.title === v.project) }
   const folded = read(closed).length > 0
-  const filtering = v.unread || v.mention || !!v.project
+  const filtering = !!v.project
   const projects = [...new Set([...(data?.sections.map((sec) => sec.title) ?? []), v.project].filter(Boolean))]
   return (
     <Stack gap="sm">
       {data && !data.sections.length && !filtering ? null : (
       <Toolbar label={t.inboxFilters} gap="xs">
-        <Button size="sm" variant={v.unread ? 'solid' : 'ghost'} tooltip={t.unreadOnly} onPress={() => update(view, (x) => ({ ...x, unread: !x.unread }))}>
-          {t.unread}
-        </Button>
-        <Button size="sm" variant={v.mention ? 'solid' : 'ghost'} tooltip={t.mentionsOnly} onPress={() => update(view, (x) => ({ ...x, mention: !x.mention }))}>
-          {t.atMe}
-        </Button>
         <Select
           label={t.project}
           labelHidden
@@ -461,16 +443,16 @@ function BatchBar({ s }: { s: State }) {
 
 const back = () => (set(openId, null), set(detail, null))
 
-/** Where a marked line may wrap: a Latin word with its trailing space, else one character; spaces kept as no-break. */
-const units = (s: string) => (s.match(/[\w.,:;!?'"%/+()-]+ ?|./gsu) ?? []).map((u) => u.replace(/ /g, ' '))
+/** Where a marked line may wrap: a Latin word with its trailing space, else one character with the closing marks after it; spaces kept as no-break. */
+const units = (s: string) => (s.match(/[\w.,:;!?'"%/+()-]+ ?|.[，。、；：！？）」』】》”’…]*/gsu) ?? []).map((u) => u.replace(/ /g, ' '))
 
 /**
  * A line of a result: `==phrase==` on a highlighter tint, `**bold**` bold. Text has no background, so a
  * marked line is a wrapping row of small pieces, the tinted ones in Boxes, and still flows like text.
  */
-function Marked({ line }: { line: string }) {
+function Marked({ line, quiet = false, clip = false }: { line: string; quiet?: boolean; clip?: boolean }) {
   const parts = line.split(/(==[^=]+==|\*\*[^*]+\*\*)/).filter(Boolean)
-  if (parts.length === 1 && parts[0] === line) return <Text size="sm">{line}</Text>
+  if (parts.length === 1 && parts[0] === line) return <Text size="sm" muted={quiet} truncate={clip}>{line}</Text>
   return (
     <Box direction="row" wrap>
       {parts.flatMap((p, i) => {
@@ -482,7 +464,7 @@ function Marked({ line }: { line: string }) {
               <Text size="sm">{u}</Text>
             </Box>
           ) : (
-            <Text key={`${i}.${j}`} size="sm" weight={bold ? 'semibold' : 'regular'}>
+            <Text key={`${i}.${j}`} size="sm" muted={quiet} weight={bold ? 'semibold' : 'regular'}>
               {u}
             </Text>
           )
@@ -492,26 +474,39 @@ function Marked({ line }: { line: string }) {
   )
 }
 
-/** A result in brief: the state badge on its own line, then each line full width. */
-function Brief({ head }: { head: Head }) {
+/** The lines of a result in brief: the first carries it, the rest read quieter, and with `clip` keep to one line each. */
+function Lines({ of: lines, clip = false }: { of: string[]; clip?: boolean }) {
   return (
-    <Stack gap="sm">
-      {head.label ? (
-        <Row>
-          <Badge tone={BADGE[head.label] ?? 'neutral'}>{head.label}</Badge>
-        </Row>
-      ) : null}
-      {head.lines.map((l, i) => (
-        <Marked key={i} line={l} />
+    <Stack gap="xs">
+      {lines.map((l, i) => (
+        <Marked key={i} line={l} quiet={i > 0} clip={clip && i > 0} />
       ))}
     </Stack>
   )
 }
 
+/** Orca's icon set has no left chevron, so the back control is a button with the glyph. */
+function Back() {
+  return (
+    <Button size="sm" variant="outline" tooltip={t.back} onPress={back}>
+      ‹
+    </Button>
+  )
+}
+
 function DetailView({ s }: { s: State }) {
   const d = read(detail)
-  if (!d) return <Skeleton lines={6} label={t.loading} />
+  if (!d)
+    return (
+      <Stack gap="lg">
+        <Row>
+          <Back />
+        </Row>
+        <Skeleton lines={6} label={t.loading} />
+      </Stack>
+    )
   const st = look(d.status)
+  const doneKey = s.statuses.find((x) => x.category === 'done' && !x.archived)?.key
   const news = read(openNews) ?? d.news
   const change = async (what: string) => {
     const out = await write([d.id], what)
@@ -519,21 +514,26 @@ function DetailView({ s }: { s: State }) {
   }
   return (
     <Stack gap="lg">
-      <Row gap="xs" wrap>
-        {/* With no known web address the links would point somewhere wrong: setting appUrl brings them back. */}
-        {d.webUrl && s.canOpenApp ? (
-          <Button size="sm" variant="outline" icon="open-external" onPress={() => run(() => plugin.request('issue.openApp', { id: d.id }))}>
-            {t.openApp}
-          </Button>
-        ) : null}
+      <Row gap="xs" align="center">
+        <Back />
+        {/* One link: the app where it can open, else the browser. With no known web address it would point somewhere wrong: setting appUrl brings it back. */}
         {d.webUrl ? (
-          <Button size="sm" variant="outline" icon="globe" onPress={() => run(() => host.call('shell.openExternal', { url: d.webUrl }))}>
-            {t.openWeb}
-          </Button>
+          <IconButton
+            icon="open-external"
+            label={s.canOpenApp ? t.openApp : t.openWeb}
+            variant="outline"
+            size="sm"
+            onPress={() => run(() => (s.canOpenApp ? plugin.request('issue.openApp', { id: d.id }) : host.call('shell.openExternal', { url: d.webUrl })))}
+          />
         ) : null}
         <Box grow />
+        {doneKey && s.statuses.find((x) => x.key === d.status)?.category !== 'done' ? (
+          <Button size="sm" variant="outline" icon="check" disabled={read(busy)} onPress={() => void change(`status:${doneKey}`)}>
+            {t.done}
+          </Button>
+        ) : null}
         {read(tab) === 'inbox' ? (
-          <Button size="sm" variant="ghost" onPress={() => run(() => plugin.request('inbox.unread', { id: d.id }).then(back))}>
+          <Button size="sm" variant="outline" onPress={() => run(() => plugin.request('inbox.unread', { id: d.id }).then(back))}>
             {t.markUnread}
           </Button>
         ) : null}
@@ -567,7 +567,16 @@ function DetailView({ s }: { s: State }) {
           />
         </Row>
       </Stack>
-      {d.conclusion ? <Brief head={d.conclusion} /> : null}
+      {d.conclusion ? (
+        <Stack gap="sm">
+          {d.conclusion.label ? (
+            <Row>
+              <Badge>{d.conclusion.label}</Badge>
+            </Row>
+          ) : null}
+          <Lines of={d.conclusion.lines} />
+        </Stack>
+      ) : null}
       {d.children.length ? (
         <Stack gap="xs">
           {d.progress ? (
@@ -579,10 +588,11 @@ function DetailView({ s }: { s: State }) {
         </Stack>
       ) : null}
       {news?.lines.length ? (
-        <Stack gap="sm">
-          <Text muted size="xs">{`${news.actor || t.unknown} · ${t.ago(age(news.at, Date.now()))}`}</Text>
-          <Brief head={news} />
-        </Stack>
+        // The newest word on the issue sits on its own surface, apart from the issue's standing result; the comments below have it in full.
+        <Box background="muted" radius="md" padding="sm" gap="xs">
+          <Text muted size="xs">{[news.actor || t.unknown, t.ago(age(news.at, Date.now())), news.label].filter(Boolean).join(' · ')}</Text>
+          <Lines of={news.lines} clip />
+        </Box>
       ) : null}
       <Collapsible title={t.comments(d.comments.length)}>
         <Stack gap="sm">
@@ -655,15 +665,7 @@ export default function Panel() {
   return (
     <Stack gap="sm">
       <Row justify="between" align="center">
-        <Row gap="xs" align="center">
-          {/* Orca's icon set has no left chevron, so the back control is a ghost button with the glyph. */}
-          {s && read(openId) && !read(settingsOpen) && s.conn !== 'off' ? (
-            <Button size="sm" variant="ghost" tooltip={t.back} onPress={back}>
-              ‹
-            </Button>
-          ) : null}
-          <Heading>{t.title}</Heading>
-        </Row>
+        <Heading>{t.title}</Heading>
         <Row gap="none">
           <IconButton icon="refresh" label={t.refresh} variant="ghost" size="sm" disabled={!s || s.conn === 'off'} onPress={() => run(async () => set(state, await plugin.request('refresh')))} />
           <IconButton icon="settings" label={t.connection} variant="ghost" size="sm" onPress={() => set(settingsOpen, !read(settingsOpen))} />

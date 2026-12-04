@@ -44,7 +44,7 @@ describe('panel', () => {
     assert.deepEqual(view.errors, [])
   })
 
-  test('inbox first: sections, nested one-line rows with short name, badge, progress, red mark or age', async () => {
+  test('inbox first: sections, nested one-line rows with short name, badge, progress, age; unread is the weight alone', async () => {
     view = await mount(panel, { locale: 'zh-CN', host: host() })
     assert.match(view.summary().join('\n'), /"收件箱 2" selected/)
     const t = tree()
@@ -53,13 +53,16 @@ describe('panel', () => {
     assert.ok(view.find(row('回调重试')), 'same lead-in as the parent: the next part')
     assert.ok(view.find(row('对账手册')) && view.find(row('登录测试偶发失败（2026-11-28）')) && view.find(row('库存盘点与货架标签对齐，')))
     assert.equal(view.find({ text: /回调、对账与退款/ }), null, 'the rest of a title waits for the detail')
+    const texts = view.findAll({ type: 'Text' })
     assert.deepEqual(
-      ['@你', '需补充', '转交'].map((b) => [b, view!.find({ type: 'Text', text: b })?.props.tone]),
-      [
-        ['@你', 'accent'],
-        ['需补充', 'warning'],
-        ['转交', 'neutral']
-      ]
+      ['@你', '需补充', '转交'].map((b) => texts.find((x) => x.text === b)?.props),
+      Array(3).fill({ size: 'xs', muted: true }),
+      'badges are quiet: no tone'
+    )
+    assert.deepEqual(
+      ['退款接口', '对账手册'].map((n) => texts.find((x) => x.text === n)?.props.weight),
+      ['semibold', 'regular'],
+      'unread is bold, read is regular'
     )
     assert.ok(t.includes('"2/5"') && view.find({ type: 'Progress' })?.props.value === 40, 'the parent shows its sub-issues done')
     assert.ok(t.includes('"3 小时"'), 'a read row shows its age')
@@ -72,11 +75,13 @@ describe('panel', () => {
   test('collapsing a parent hides its children and stays collapsed through a refresh; one control folds all', async () => {
     view = await mount(panel, { locale: 'zh-CN', host: host() })
     const dots = () => view!.findAll({ type: 'Text', text: '●' }).filter((x) => x.props.tone === 'danger').length
-    // Red dots: one per unread row, plus the blocked row's status dot.
-    assert.equal(dots(), 4, 'open: none on the dim parent')
+    const parent = () => view!.findAll({ type: 'Text' }).find((x) => x.text === '支付改造')?.props.weight
+    assert.equal(dots(), 1, 'no unread dots: only the blocked row\'s status dot is red')
+    assert.equal(parent(), 'regular', 'open: the dim parent leaves the weight to its children')
     await view.press({ label: '收起 支付改造' })
     assert.equal(view.find(row('回调重试')), null)
-    assert.equal(dots(), 3, 'folded: the parent carries its children\'s dot')
+    assert.equal(parent(), 'semibold', 'folded: the parent carries its children\'s weight')
+    assert.equal(dots(), 1)
     assert.deepEqual(view.persisted.plugin?.closed, ['epic'])
     await view.post('inbox', { ...INBOX })
     assert.equal(view.find(row('回调重试')), null)
@@ -86,17 +91,13 @@ describe('panel', () => {
     assert.deepEqual(view.persisted.plugin?.closed, ['epic'])
   })
 
-  test('inbox filters: unread, mentions, project; an ancestor stays while a descendant matches; choices persist', async () => {
+  test('the inbox filters by project, and the choice persists', async () => {
     view = await mount(panel, { locale: 'zh-CN', host: host() })
     const shown = () => ['支付改造', '回调重试', '退款接口', '对账手册', '登录测试', '库存盘点'].filter((n) => view!.find(row(n)))
-    await view.press({ text: '未读' })
-    assert.deepEqual(shown(), ['支付改造', '回调重试', '退款接口', '登录测试'])
-    await view.press({ text: '@我' })
-    assert.deepEqual(shown(), ['支付改造', '回调重试'])
-    await view.press({ text: '@我' })
+    assert.equal(shown().length, 6)
     await view.select({ label: '项目' }, '未归项目')
-    assert.deepEqual(shown(), ['登录测试'])
-    assert.deepEqual(view.persisted.plugin?.inboxView, { unread: true, mention: false, project: '未归项目' })
+    assert.deepEqual(shown(), ['登录测试', '库存盘点'])
+    assert.deepEqual(view.persisted.plugin?.inboxView, { project: '未归项目' })
   })
 
   test('opening a read inbox row or an issues-tab row reads nothing; a failed read shows a quiet notice', async () => {
@@ -136,18 +137,19 @@ describe('panel', () => {
     await view.select({ label: '经办人' }, 'none')
     await view.type({ label: '评论' }, '看过了')
     await view.press({ text: '发送' })
-    await view.press({ text: '应用打开' })
+    await view.press({ label: '应用打开' })
+    await view.press({ role: 'button', text: '完成' })
     assert.deepEqual(
       sent.filter((c) => !['issue.get', 'inbox.read'].includes(c.name)).map((c) => [c.name, c.input]),
       [
         ['issues.update', { ids: ['hook'], status: 'qa_check' }],
         ['issues.update', { ids: ['hook'], assignee: '' }],
         ['issues.comment', { ids: ['hook'], text: '看过了' }],
-        ['issue.openApp', { id: 'hook' }]
+        ['issue.openApp', { id: 'hook' }],
+        ['issues.update', { ids: ['hook'], status: 'done' }]
       ]
     )
-    await view.press({ text: '网页打开' })
-    assert.deepEqual(view.refusals, [])
+    assert.equal(view.find({ label: '网页打开' }), null, 'one link, not two')
     assert.equal(view.find({ text: '返回' }), null, 'no text back button')
     await view.press({ role: 'button', text: '‹' })
     assert.ok(view.find(row('支付改造')))
@@ -162,7 +164,17 @@ describe('panel', () => {
     view = await mount(panel, { locale: 'zh-CN', host: host({ 'issue.get': () => ({ ...DETAIL, webUrl: '' }) }), persisted: { plugin: { openId: 'hook', tab: 'issues' } } })
     await view.settled()
     assert.ok(view.find({ text: 'ACME-12' }))
-    assert.deepEqual(['网页打开', '应用打开', '标为未读'].map((t) => view!.find({ text: t })), [null, null, null])
+    assert.deepEqual([view.find({ label: '网页打开' }), view.find({ label: '应用打开' }), view.find({ text: '标为未读' })], [null, null, null])
+  })
+
+  test('where the app cannot open, the one link opens the browser; a done issue has no Done button', async () => {
+    const state = { ...STATE, canOpenApp: false }
+    view = await mount(panel, { locale: 'zh-CN', host: host({ 'state.get': () => state, 'issue.get': () => ({ ...DETAIL, status: 'done' }) }), persisted: { plugin: { openId: 'hook' } } })
+    await view.settled()
+    assert.equal(view.find({ label: '应用打开' }), null)
+    await view.press({ label: '网页打开' })
+    assert.deepEqual(view.refusals, [])
+    assert.equal(view.find({ role: 'button', text: '完成' }), null)
   })
 
   test("status names are the server's, built-in keys included", async () => {
@@ -175,7 +187,7 @@ describe('panel', () => {
     let told: unknown = null
     view = await mount(panel, { host: host({ 'locale.set': (input) => ((told = input), { ok: true }), 'inbox.read': () => ({ ok: true }) }) })
     assert.deepEqual(told, { locale: 'en' })
-    assert.ok(['"Inbox 2"', '"Issues"', '"Unread"', '"@you"'].every((x) => tree().includes(x)), 'English chrome')
+    assert.ok(['"Inbox 2"', '"Issues"', '"All projects"', '"@you"'].every((x) => tree().includes(x)), 'English chrome')
     await view.press(row('回调重试'))
     assert.ok(tree().includes('"Mark unread"') && tree().includes(' min ago"'), 'detail chrome and ages')
     assert.ok(!/[一-鿿]/.test(view.findAll({ type: 'Button' }).map((b) => b.text).join('')), 'no Chinese on a button')
@@ -245,7 +257,7 @@ describe('panel', () => {
   test('an empty inbox shows its empty state and no filter bar', async () => {
     view = await mount(panel, { locale: 'zh-CN', host: host({ 'inbox.get': () => ({ sections: [], total: 0, error: null }) }) })
     assert.ok(view.find({ type: 'EmptyState', label: '收件箱为空' }))
-    assert.equal(view.find({ text: '未读', role: 'button' }), null)
+    assert.equal(view.find({ label: '项目' }), null)
   })
 
   test('a token the server rejects is named on top of the tabs', async () => {

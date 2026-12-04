@@ -179,11 +179,12 @@ export function plain(md: string): string {
 /** A result in brief: an optional state label and up to three lines that may carry `==mark==` and `**bold**`. */
 export type Head = { label: string; lines: string[] }
 
-/** Inline markdown down to what a brief line renders: links to their text, no code ticks. */
+/** Inline markdown down to what a brief line renders: links to their text, no code ticks, no `*italic*` marks. */
 const inline = (s: string) =>
   s
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/`/g, '')
+    .replace(/(?<![*\s])\*(?!\*)|(?<!\*)\*(?![*\s])/g, '')
     .replace(/\s+/g, ' ')
     .trim()
 /** Up to three sentences; an ASCII period ends one only before a space or the end, so 1.2 stays whole. */

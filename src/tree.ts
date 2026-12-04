@@ -54,20 +54,19 @@ export function buildTree(items: Item[], progress: Map<string, [number, number]>
  * gives time and note), plus each missing ancestor, dim, so the tree has its parents.
  */
 export function inboxItems(events: InboxEvent[], issues: Map<string, Issue>, project: (id: string | null) => string, name: (actor: string) => string): Item[] {
-  const folded = new Map<string, { last: InboxEvent; unread: boolean; mention: boolean }>()
+  const folded = new Map<string, { last: InboxEvent; unread: boolean }>()
   for (const e of events) {
     const k = e.issueId ?? e.id
     const f = folded.get(k)
-    if (!f) folded.set(k, { last: e, unread: !e.read, mention: e.mention })
+    if (!f) folded.set(k, { last: e, unread: !e.read })
     else {
       f.unread ||= !e.read
-      f.mention ||= e.mention
       if (e.at > f.last.at) f.last = e
     }
   }
   const items: Item[] = []
   const have = new Set(folded.keys())
-  for (const [key, { last, unread, mention }] of folded) {
+  for (const [key, { last, unread }] of folded) {
     const meta = last.issueId ? issues.get(last.issueId) : undefined
     items.push({
       key,
@@ -80,13 +79,12 @@ export function inboxItems(events: InboxEvent[], issues: Map<string, Issue>, pro
       news: { actor: name(last.actor), at: last.at, ...last.brief },
       // A verdict already read does not help pick what to open next.
       badge: !unread ? '' : last.mention && !last.read ? '@' : last.verdict,
-      mention,
       parentId: meta?.parentId ?? null,
       groups: [project(meta?.projectId ?? last.projectId)]
     })
     for (let p = meta?.parentId ? issues.get(meta.parentId) : undefined; p && !have.has(p.id); p = p.parentId ? issues.get(p.parentId) : undefined) {
       have.add(p.id)
-      items.push({ key: p.id, issueId: p.id, title: p.title, status: p.status, unread: false, dim: true, at: 0, news: null, badge: '', mention: false, parentId: p.parentId, groups: [project(p.projectId)] })
+      items.push({ key: p.id, issueId: p.id, title: p.title, status: p.status, unread: false, dim: true, at: 0, news: null, badge: '', parentId: p.parentId, groups: [project(p.projectId)] })
     }
   }
   return items
@@ -104,7 +102,6 @@ export function issueItems(issues: Issue[], groupBy: GroupBy, project: (id: stri
     at: i.updatedAt,
     news: null,
     badge: '',
-    mention: false,
     parentId: i.parentId,
     groups: groupBy === 'project' ? [project(i.projectId)] : groupBy === 'label' ? (i.labels.length ? i.labels.map((l) => l.name) : [t.noLabel]) : ['']
   }))
