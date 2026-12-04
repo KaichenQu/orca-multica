@@ -446,6 +446,8 @@ const back = () => (set(openId, null), set(detail, null))
 /** Where a marked line may wrap: a Latin word with its trailing space, else one character with the closing marks after it; spaces kept as no-break. */
 const units = (s: string) => (s.match(/[\w.,:;!?'"%/+()-]+ ?|.[，。、；：！？）」』】》”’…]*/gsu) ?? []).map((u) => u.replace(/ /g, ' '))
 
+const CLOSERS = /^[.,;:!?，。、；：！？）」』】》”’…]+/
+
 /**
  * A line of a result: `==phrase==` on a highlighter tint, `**bold**` bold. Text has no background, so a
  * marked line is a wrapping row of small pieces, the tinted ones in Boxes, and still flows like text.
@@ -458,8 +460,11 @@ function Marked({ line, quiet = false, clip = false }: { line: string; quiet?: b
       {parts.flatMap((p, i) => {
         const mark = p.startsWith('==')
         const bold = p.startsWith('**')
-        return units(mark || bold ? p.slice(2, -2) : p).map((u, j) =>
-          mark ? (
+        // The closing marks after a marked phrase ride with its last piece, so they never wrap alone.
+        const tail = mark || bold ? CLOSERS.exec(parts[i + 1] ?? '')?.[0] : undefined
+        const pieces = units(mark || bold ? p.slice(2, -2) : i ? p.replace(CLOSERS, '') : p)
+        return pieces.map((u, j) => {
+          const piece = mark ? (
             <Box key={`${i}.${j}`} background="warning">
               <Text size="sm">{u}</Text>
             </Box>
@@ -468,7 +473,17 @@ function Marked({ line, quiet = false, clip = false }: { line: string; quiet?: b
               {u}
             </Text>
           )
-        )
+          return tail && j === pieces.length - 1 ? (
+            <Box key={`${i}.${j}`} direction="row">
+              {piece}
+              <Text size="sm" muted={quiet}>
+                {tail}
+              </Text>
+            </Box>
+          ) : (
+            piece
+          )
+        })
       })}
     </Box>
   )

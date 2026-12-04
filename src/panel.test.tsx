@@ -127,6 +127,7 @@ describe('panel', () => {
     assert.ok(t.includes('"1. 支付回调失败后按指数退避重试，超过 5 次转人工处理。"') && t.includes('"3. 请在预发环境确认值班群能收到带订单号的通知。"'), 'the numbered lines in order')
     const tinted = view.findAll({ type: 'Box' }).filter((b) => b.props.background === 'warning')
     assert.equal(tinted.map((b) => b.text).join(''), '高峰期不会压垮第三方', 'a ==phrase== sits on a highlighter tint')
+    assert.ok(view.find({ text: /^方 ?，$/ }), 'the comma after the phrase rides with its last character')
     assert.ok(!t.includes('月底对账时才发现漏单') && !t.includes('验收标准'), 'nothing else from the description')
     assert.ok(!['结论', '子项', '最新'].some((x) => t.includes(`"${x}"`)), 'no section labels')
     assert.ok(view.find(row('退避参数')) && t.includes('"1/2"'), 'sub-issues with progress')
