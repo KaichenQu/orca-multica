@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "multica-inbox",
   "name": "Multica Inbox",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Your Multica inbox as a tree, plus status tabs, search, filters, issue detail, comments and batch changes. The UI is in English and Simplified Chinese, following Orca's language. Not affiliated with Multica.",
   "author": {
     "name": "KelsonQu"
@@ -97,7 +97,7 @@
   ],
   "cover": {
     "path": "images/cover.png",
-    "alt": "The Multica Inbox panel: an inbox tree grouped by project, with parent issues, sub-issue progress, unread marks and action badges"
+    "alt": "The Multica Inbox panel: an inbox tree grouped by project, with parent issues, sub-issue progress, unread rows in bold and action badges"
   },
   "screenshots": [
     {

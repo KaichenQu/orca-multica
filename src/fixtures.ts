@@ -146,7 +146,7 @@ export const DETAIL: Detail = {
 export const DETAIL_OLD: Detail = { ...DETAIL, conclusion: head(DESCRIPTION_OLD), news: { actor: 'Alice', at: ago(90), ...digest(COMMENT_OLD) } }
 
 // English sample data for the catalog pictures (`listing*` scenarios): invented, like the rest.
-const DESCRIPTION_EN = `==Done==
+const DESCRIPTION_EN = `==Delivered==
 1. Failed payment callbacks now retry with exponential backoff and go to a person after five tries.
 2. Backoff starts at 30 seconds and doubles, so ==peak hours never overload the provider== and no order is lost.
 3. Please confirm on staging that on-call gets the alert with the order number.
