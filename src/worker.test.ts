@@ -414,6 +414,12 @@ describe('worker', () => {
     try {
       await worker!.request('issue.openApp', { id: uid(1) })
       assert.deepEqual(opened, ['multica://open/issue?url=https%3A%2F%2Fmultica.example.com%2Facme%2Fissues%2FACME-1'])
+      main.system.open = async (u: string) => {
+        if (u.startsWith('multica:')) throw new Error('no application knows how to open URL')
+        opened.push(u)
+      }
+      await worker!.request('issue.openApp', { id: uid(1) })
+      assert.equal(opened.at(-1), 'https://multica.example.com/acme/issues/ACME-1', 'without the app, the same page in the browser')
       main.system.open = async () => {
         throw new Error('spawn ENOENT')
       }

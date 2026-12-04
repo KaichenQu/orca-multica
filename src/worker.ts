@@ -527,11 +527,14 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     if (!appUrl) throw new Error(t.noAppUrl)
     checkId(id)
     const ident = issues.get(id)?.identifier || parseIssue(await api(need(), 'GET', `/api/issues/${id}`)).identifier || id
-    try {
-      await system.open(`multica://open/issue?url=${encodeURIComponent(`${appUrl}/${slug}/issues/${ident}`)}`)
-    } catch (e) {
-      throw new Error(t.appFailed((e as Error).message))
-    }
+    const page = `${appUrl}/${slug}/issues/${ident}`
+    // `open` fails when no app takes multica://, as with the app not installed: the same page in the browser.
+    await system
+      .open(`multica://open/issue?url=${encodeURIComponent(page)}`)
+      .catch(() => system.open(page))
+      .catch((e) => {
+        throw new Error(t.appFailed((e as Error).message))
+      })
     return { ok: true as const }
   })
   orca.commands.register('multica-inbox.refresh', async () => {
